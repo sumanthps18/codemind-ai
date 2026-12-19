@@ -34,14 +34,14 @@ const repo = {
 }
 const citation = { path: 'main.py', start_line: 1, end_line: 2, language: 'Python', sha: 'abc' }
 let responses
-function mount(page = '/app') {
+function mount(page = '/app', profile = user) {
   render(
     <MemoryRouter initialEntries={[page]}>
       <Routes>
         <Route
           path="/app/*"
           element={
-            <Workspace user={user} theme="light" logout={vi.fn()} setTheme={vi.fn()} setUser={vi.fn()} />
+            <Workspace user={profile} theme="light" logout={vi.fn()} setTheme={vi.fn()} setUser={vi.fn()} />
           }
         />
       </Routes>
@@ -142,8 +142,9 @@ describe('Workspace', { timeout: 20000 }, () => {
       dependencies: [],
       imported_by: [],
     }
-    const person = mount('/app/chat?repo=4')
+    const person = mount('/app/chat?repo=4', { ...user, provider: 'default', llm_model: 'example-model' })
     const input = await screen.findByLabelText('Ask about your code', {}, { timeout: 7000 })
+    screen.getByText('Evidence mode · Indexed code and references')
     await person.type(input, 'Where is main?{Enter}')
     await waitFor(() =>
       expect(api).toHaveBeenCalledWith('/chat', {
@@ -158,11 +159,28 @@ describe('Workspace', { timeout: 20000 }, () => {
     expect(document.querySelectorAll('.ws-code-line.marked').length).toBe(2)
   }, 15000)
   it('requires details for a bug report', async () => {
-    const person = mount('/app/bugs')
+    const person = mount('/app/bugs', { ...user, provider: 'default', llm_model: 'example-model' })
     await person.click(await screen.findByRole('button', { name: 'Investigate issue' }))
+    expect(screen.queryByText(/may be shared with/)).toBeNull()
     await screen.findByText(/Describe the issue, paste an error/)
     expect(api).toHaveBeenCalledTimes(1)
   })
+  it('identifies the model that may receive an opted-in bug report', async () => {
+    mount('/app/bugs', { ...user, provider: 'model', llm_model: 'example-model' })
+    await screen.findByText(/report, log excerpts and relevant code may be shared with example-model/)
+  })
+  it.each([
+    ['default', 'example-model', false],
+    ['model', null, false],
+    ['model', 'example-model', true],
+  ])(
+    'displays the import warning only for active sharing (%s, %s)',
+    async (provider, llm_model, active) => {
+      mount('/app/connect', { ...user, provider, llm_model })
+      const note = await screen.findByText(/Remove secrets before importing/)
+      expect(note.textContent.includes('configured AI provider')).toBe(active)
+    },
+  )
   it('uploads a ZIP with exclusions and shows indexing progress', async () => {
     const queued = { ...repo, status: 'indexing', progress: 35 }
     responses['/repositories'] = [queued]
@@ -180,15 +198,44 @@ describe('Workspace', { timeout: 20000 }, () => {
     expect(upload.mock.calls[0][1].get('exclusions')).toBe('docs/*')
     expect(upload.mock.calls[0][1].get('file').name).toBe('tiny-server.zip')
   })
-  it('updates an account preference without including credentials', async () => {
-    responses['/auth/me'] = { ...user, provider: 'default' }
-    const person = mount('/app/settings')
-    await person.selectOptions(await screen.findByLabelText('Answer preference'), 'default')
+  it('opts into an available model only on save and without credentials', async () => {
+    const profile = { ...user, llm_model: 'example-model' }
+    responses['/auth/me'] = { ...profile, provider: 'model' }
+    const person = mount('/app/settings', profile)
+    await person.selectOptions(await screen.findByLabelText('Answer preference'), 'model')
+    expect(api).not.toHaveBeenCalledWith('/auth/me', expect.anything())
     await person.click(screen.getByRole('button', { name: 'Save changes' }))
     await screen.findByText('Settings saved')
     expect(api).toHaveBeenCalledWith('/auth/me', {
       method: 'PATCH',
-      body: { name: user.name, provider: 'default' },
+      body: { name: user.name, provider: 'model' },
+    })
+  })
+  it('allows opt-out while the model is unavailable', async () => {
+    responses['/auth/me'] = user
+    const person = mount('/app/settings', { ...user, provider: 'model', llm_model: null })
+    await screen.findByText(/Model answers will resume/)
+    expect(screen.getByRole('option', { name: /Paused/, selected: true }).disabled).toBe(true)
+    await person.selectOptions(screen.getByLabelText('Answer preference'), 'evidence')
+    await person.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText('Settings saved')
+    expect(api).toHaveBeenCalledWith('/auth/me', {
+      method: 'PATCH',
+      body: { name: user.name, provider: 'evidence' },
+    })
+  })
+  it('does not resubmit a saved model preference on a display name change', async () => {
+    const profile = { ...user, provider: 'model', llm_model: 'example-model' }
+    responses['/auth/me'] = { ...profile, name: 'New name' }
+    const person = mount('/app/settings', profile)
+    const name = await screen.findByLabelText('Display name')
+    await person.clear(name)
+    await person.type(name, 'New name')
+    await person.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText('Settings saved')
+    expect(api).toHaveBeenCalledWith('/auth/me', {
+      method: 'PATCH',
+      body: { name: 'New name' },
     })
   })
   it('uses a parsed symbol for impact analysis and resets the summary on a file change', async () => {

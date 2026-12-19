@@ -20,7 +20,7 @@ RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 LLM_PROVIDER=evidence
 ```
 
-To enable generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions, JSON object responses, and `max_completion_tokens`. An account can opt into evidence mode even when the server enables generation.
+To offer generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions, JSON object responses, and `max_completion_tokens`. Each account must select the model in Settings. New accounts and legacy server-default accounts stay in evidence mode until they opt in. Switching back to evidence mode stops future model calls.
 
 | Setting | Behavior |
 | --- | --- |
@@ -41,6 +41,8 @@ If an optional cross-encoder cannot load, the API logs a warning and retains the
 Install `requirements-onnx.txt` and run `python download_model.py` in backend/. The downloader verifies a pinned quantized MiniLM model and tokenizer. This provider requires dimension 384. It batches four inputs, masks padding before mean pooling and normalizes each vector. The model fingerprint includes the upstream revision. The PyTorch provider remains available for other models. Switching backends requires reindexing.
 
 PostgreSQL uses cosine distance with a pgvector HNSW index. Because the index spans repositories, ownership and metadata filters can leave fewer eligible results than requested. In that case the API repeats the sort exactly over the same authorized scope. A GIN index supports keyword ranking.
+
+Both MiniLM inference paths use the same semantic scoring rules. With a meaningful query, a cosine similarity of at least 0.4 can admit a paraphrase without matching keywords. This threshold is a heuristic. Hash embeddings always need other evidence to qualify.
 
 ## From repository to answer
 
@@ -66,8 +68,14 @@ Send this body to `POST /api/chat` in an authenticated session. All filter field
 | Response mode | What the result means |
 | --- | --- |
 | `llm` | The provider returned structured text with recognized citation IDs. Check the linked lines to validate the explanation. |
-| `evidence` | The service displays up to three matches. If remote generation failed or references failed validation, the response says so. Bug reports can also include rule-based debugging suggestions. |
+| `evidence` | The service summarizes parsed declarations, calls, routes and imports from up to three matching passages. It reports a failed model request or invalid citations if applicable. Bug reports can include rule-based debugging suggestions. Explicit route lists use a separate limit. |
 | `insufficient` | Retrieval found no usable context or the provider explicitly abstained. Try a narrower question or check exclusions and indexing status. |
+
+### Answers from the index
+
+For “What does login call?”, CodeMind checks for complete symbol spans inside the cited passages. It only names a resolved import when the import appears in a cited excerpt and its target is also in the results. A static call name cannot establish which implementation runs. For unfiltered architecture questions, a separate summary uses repository file counts, dependency hints, directory names and possible entry points from the same indexed revision.
+
+“Find all API endpoints” queries indexed route declarations directly, even for users who opted into generation. Each citation opens the declaration line. The list shows at most 50 declarations within a 12,000-character budget and reports omitted results. Narrow it by path, extension or language. Questions about particular endpoints and class or function filters use hybrid retrieval. Dynamic paths and router prefixes may be missing.
 
 ## Privacy and limitations
 

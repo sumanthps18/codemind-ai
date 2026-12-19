@@ -26,6 +26,7 @@ from app.models import (
 from app.rag.embeddings import embed, model_id
 from app.rag.evaluation import Case, Reference, evaluate
 from app.rag.generator import answer, redact
+from app.rag.insights import describe_matches
 from app.rag.retriever import Filters, StaleIndex, retrieve
 from app.rag.terms import rewrite
 
@@ -150,6 +151,32 @@ def test_unchanged_source_uses_current_revision(sample):
     assert hits and all(item.source()["sha"] == "revision2" for item in hits)
 
 
+def test_local_explanations_respect_owner_repository_and_cited_span(sample):
+    from dataclasses import replace
+
+    db, (repo, second, private), owner, other = sample
+    for project, name in ((repo, "lookup"), (second, "unrelated"), (private, "other_user")):
+        function = db.scalar(
+            select(Symbol).join(File).where(File.repository_id == project.id, File.path == "api.py")
+        )
+        function.calls = [name]
+        if project != repo:
+            function.name = "login"
+            db.add(Endpoint(file_id=function.file_id, method=name, path="login", line=1))
+    db.commit()
+    hits = retrieve(db, repo, owner.id, "login")
+    describe = describe_matches(db, repo, owner.id, "login")
+    facts = describe(hits)
+    assert "which calls `lookup`" in facts
+    assert "imports `store`, resolved to `store.py`" in facts
+    assert "unrelated" not in facts and "other_user" not in facts
+    assert describe_matches(db, repo, other.id, "login")(hits) == ""
+    partial = replace(hits[0], end_line=2, code=hits[0].code.rsplit("\n", 1)[0])
+    assert "which calls" not in describe([partial, hits[1]])
+    assert describe([replace(hits[0], sha="older")]) == ""
+    assert "imports" not in describe([hits[0]])
+
+
 def test_route_metadata_and_two_hop_expansion(sample):
     db, (repo, _, _), user, _ = sample
     route = _add(db, repo, "ping.py", '@app.get("/")\ndef ping(): return True', "ping")
@@ -218,7 +245,9 @@ def test_llm_markers_and_fallback(sample, monkeypatch):
         )
 
     monkeypatch.setattr(httpx, "post", post)
-    valid = answer(hits, "login password=actualpassword")
+    assert answer(hits, "login").mode == "evidence"
+    assert answer(hits, "login", provider="default").mode == "evidence"
+    valid = answer(hits, "login password=actualpassword", provider="model")
     assert valid.mode == "llm" and valid.answer == "The handler [1] calls lookup [2]."
     assert [s["path"] for s in valid.sources] == ["api.py", "store.py"]
     assert answer(hits, "login", provider="evidence").mode == "evidence"
@@ -231,10 +260,10 @@ def test_llm_markers_and_fallback(sample, monkeypatch):
         "No citations",
     ]:
         completion["answer"] = message
-        actual = answer(hits, "login")
+        actual = answer(hits, "login", provider="model")
         assert actual.mode == "evidence" and message not in actual.answer
     completion["insufficient"] = True
-    assert answer(hits, "login").mode == "insufficient"
+    assert answer(hits, "login", provider="model").mode == "insufficient"
 
 
 def test_labelled_evaluation(sample):

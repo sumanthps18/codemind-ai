@@ -6,6 +6,7 @@ from datetime import timedelta
 from email.message import EmailMessage
 from typing import Annotated, Literal
 
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import select, update
@@ -45,7 +46,7 @@ class Registration(BaseModel):
 
 class Profile(BaseModel):
     name: Name | None = None
-    provider: Literal["default", "evidence"] | None = None
+    provider: Literal["default", "evidence", "model"] | None = None
     current_password: str | None = Field(None, max_length=128)
     password: Password | None = None
 
@@ -59,19 +60,28 @@ class Reset(BaseModel):
     password: Password
 
 
+def recovery_enabled() -> bool:
+    return bool(settings.mail_from and (settings.resend_api_key or settings.smtp_host))
+
+
+def available_model() -> str | None:
+    if settings.llm_provider == "openai" and settings.llm_api_key:
+        return settings.llm_model
+    return None
+
+
 def profile(db, user):
     handle = db.scalar(select(GithubAccount.login).filter_by(user_id=user.id))
     return {
         "id": user.id,
         "name": user.name,
         "email": user.email,
-        "provider": user.provider,
-        "llm_model": settings.llm_model
-        if settings.llm_provider == "openai" and settings.llm_api_key
-        else None,
+        "provider": "model" if user.provider == "model" else "evidence",
+        "llm_model": available_model(),
         "max_upload_mb": settings.max_upload_mb,
         "github_login": handle,
         "github_enabled": bool(settings.github_client_id and settings.github_client_secret),
+        "recovery_enabled": recovery_enabled(),
     }
 
 
@@ -120,7 +130,10 @@ def change(
         user.session_version += 1
         user.reset_digest = user.reset_expiry = None
     if body.provider:
-        user.provider = body.provider
+        if body.provider == "model" and user.provider != "model" and not available_model():
+            raise HTTPException(409, "No model is available. Keep evidence mode enabled.")
+        # A legacy server-default preference never constitutes consent to share code.
+        user.provider = "model" if body.provider == "model" else "evidence"
     if body.name:
         user.name = body.name
     db.commit()
@@ -144,28 +157,44 @@ def logout(
 
 
 def deliver_reset(recipient, token):
-    mail = EmailMessage()
-    mail["Subject"] = "Reset your CodeMind AI password"
-    mail["From"] = settings.mail_from
-    mail["To"] = recipient
-    mail.set_content(
-        f"Open this link within 20 minutes to choose a new password.\n"
+    subject = "Reset your CodeMind AI password"
+    message = (
+        "Open this link within 20 minutes to choose a new password.\n"
         f"{settings.frontend_origin}/reset-password#token={token}\n"
         "If you didn't request this, ignore this email."
     )
     try:
+        if settings.resend_api_key:
+            httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                json={
+                    "from": settings.mail_from,
+                    "to": [recipient],
+                    "subject": subject,
+                    "text": message,
+                },
+                timeout=12,
+            ).raise_for_status()
+            return
+
+        mail = EmailMessage()
+        mail["Subject"] = subject
+        mail["From"] = settings.mail_from
+        mail["To"] = recipient
+        mail.set_content(message)
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=12) as smtp:
             smtp.starttls(context=ssl.create_default_context())
             if settings.smtp_user:
                 smtp.login(settings.smtp_user, settings.smtp_password)
             smtp.send_message(mail)
-    except (OSError, smtplib.SMTPException):
+    except (httpx.HTTPError, OSError, ValueError):
         logging.getLogger(__name__).error("Password reset mail delivery failed")
 
 
 @router.post("/forgot-password")
 def forgot(body: Forgot, tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    if not settings.smtp_host or not settings.mail_from:
+    if not recovery_enabled():
         raise HTTPException(
             503,
             "Password recovery is unavailable. The administrator must configure email delivery.",

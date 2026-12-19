@@ -39,7 +39,7 @@ class User(Record):
     email: Mapped[str] = col(unique=True)
     name: Mapped[str]
     password_hash: Mapped[str]
-    provider: Mapped[str] = col(default="default")
+    provider: Mapped[str] = col(default="evidence")
     session_version: Mapped[int] = col(default=0)
     reset_digest: Mapped[str | None] = col(unique=True)
     reset_expiry: Mapped[datetime | None]

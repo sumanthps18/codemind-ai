@@ -83,7 +83,7 @@ export function Answer({ answer, mode, sources = [], snippets = false }) {
           ? 'AI response'
           : mode === 'insufficient'
             ? 'Insufficient context'
-            : 'Source matches · No language model used'}
+            : 'Indexed source matches'}
       </small>
       <Markdown skipHtml disallowedElements={['a', 'img']} unwrapDisallowed components={{ pre: Block }}>
         {answer}

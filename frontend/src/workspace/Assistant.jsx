@@ -193,8 +193,8 @@ function Chat({ id, refresh }) {
           </button>
         </div>
         <small>
-          {user.provider === 'evidence' || !user.llm_model
-            ? 'Evidence mode · Source matches only'
+          {user.provider !== 'model' || !user.llm_model
+            ? 'Evidence mode · Indexed code and references'
             : 'Model ' + user.llm_model + ' · Verify answers against the sources'}
         </small>
       </form>
@@ -295,7 +295,7 @@ function Conversations() {
 }
 
 function Investigation() {
-  const { repo } = useWorkspace()
+  const { repo, user } = useWorkspace()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
@@ -352,7 +352,10 @@ function Investigation() {
         </label>
         <small>
           Remove credentials and personal information. Logs can contain up to 50,000 characters. Analysis
-          uses up to 4,000 characters from the beginning and end.
+          uses up to 4,000 characters from the beginning and end.{' '}
+          {user.provider === 'model' &&
+            user.llm_model &&
+            'Your report, log excerpts and relevant code may be shared with ' + user.llm_model + '.'}
         </small>
         <ErrorBox error={error} />
         <button className="ws-btn primary" disabled={busy}>

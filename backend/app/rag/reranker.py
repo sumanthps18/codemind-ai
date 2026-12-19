@@ -31,7 +31,7 @@ def score(chunk: Chunk, query: Query, cosine: float, pinned: bool) -> Hit:
     direct = set(query.terms) & fields
     related = set(query.expanded) & fields
     similarity = max(0.0, min(1.0, cosine)) if math.isfinite(cosine) else 0
-    semantic = settings.embedding_provider == "sentence-transformers"
+    semantic = settings.embedding_provider in {"sentence-transformers", "onnx"}
     path_match = chunk.path.casefold() in query.text.casefold()
     points = (
         (3.0 if semantic else 1.25) * similarity

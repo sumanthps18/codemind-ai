@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal
 from app.models import Repository, User
 from app.rag.generator import answer
+from app.rag.insights import describe_matches
 from app.rag.retriever import retrieve
+from app.rag.routes import route_inventory
 
 
 class Reference(BaseModel):
@@ -60,14 +62,20 @@ def evaluate(
     if repo.user_id != owner.id:
         raise ValueError("Wrong repository owner")
     start = perf_counter()
-    context = retrieve(db, repo, owner.id, case.question)
-    latency_ms = (perf_counter() - start) * 1000
-    response = answer(
-        context,
-        case.question,
-        provider=owner.provider if generate else "evidence",
-    )
-    passages = [item.source() for item in context]
+    response = route_inventory(db, repo, owner.id, case.question)
+    if response is None:
+        context = retrieve(db, repo, owner.id, case.question)
+        latency_ms = (perf_counter() - start) * 1000
+        response = answer(
+            context,
+            case.question,
+            provider=owner.provider if generate else "evidence",
+            describe=describe_matches(db, repo, owner.id, case.question),
+        )
+        passages = [item.source() for item in context]
+    else:
+        latency_ms = (perf_counter() - start) * 1000
+        passages = response.sources
     expected = case.references
     ranks = [i for i, s in enumerate(passages, 1) if any(r.overlap(s) for r in expected)]
     hits = sum(any(r.overlap(s) for s in passages) for r in expected)

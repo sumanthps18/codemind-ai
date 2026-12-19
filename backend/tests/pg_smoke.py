@@ -70,6 +70,15 @@ def smoke():
                 },
             )
             assert {"api.py", "users.py"} <= {s["path"] for s in response.json()["sources"]}
+            assert "which calls `get_user`" in response.json()["answer"]
+            inventory = client.post(
+                "/api/chat",
+                json={"repository_id": rid, "question": "Find all API endpoints"},
+            ).json()
+            assert "GET /profile" in inventory["answer"]
+            (route,) = inventory["sources"]
+            assert route["path"] == "api.py" and route["start_line"] == route["end_line"] == 2
+            assert route["snippet"] == '@app.get("/profile")'
             assert client.delete(f"/api/repositories/{rid}").is_success
         finally:
             with engine.begin() as db:

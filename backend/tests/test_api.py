@@ -176,6 +176,7 @@ def test_real_index_explorer_impact_citations_and_cascade(client):
     }
     reply = client.post("/api/chat", json=question).json()
     assert reply["mode"] == "evidence" and reply["sources"]
+    assert "defines `verify`, which calls `Account` [1]" in reply["answer"]
     for source in reply["sources"]:
         assert source["sha"] == repo["sha"] and source["path"] == "auth.py"
         lines = PROJECT[source["path"]].splitlines()
@@ -194,6 +195,81 @@ def test_real_index_explorer_impact_citations_and_cascade(client):
         for table in Base.metadata.sorted_tables:
             if table.name != "users":
                 assert db.scalar(select(table.c.id).limit(1)) is None, table.name
+
+
+def test_indexed_answers_and_route_listing_persist_with_source_lines(client, monkeypatch):
+    register(client)
+    repo_id, root = upload(client)
+
+    def ask(question, **filters):
+        response = client.post(
+            "/api/chat",
+            json={"repository_id": repo_id, "question": question, "filters": filters},
+        )
+        assert response.status_code == 200
+        result = response.json()
+        history = client.get(f"/api/conversations/{result['conversation_id']}").json()
+        saved = history["messages"][-1]
+        assert saved["content"] == result["answer"] and saved["sources"] == result["sources"]
+        return result
+
+    details = ask("Where is the login endpoint?", function="login")
+    assert "`POST /login` with handler `login`" in details["answer"]
+    assert "which calls `verify` [1]" in details["answer"]
+    overview = ask("Explain the project architecture")
+    assert "The index covers 4 files" in overview["answer"]
+    assert "Possible entry points include `main.py`" in overview["answer"]
+    narrowed = ask("Explain the project architecture", path="auth.py")
+    assert "The index covers" not in narrowed["answer"] and "main.py" not in narrowed["answer"]
+    assert [src["path"] for src in narrowed["sources"]] == ["auth.py", "auth.py"]
+
+    def no_embedding(_):
+        raise AssertionError("Route listings should use the parser index")
+
+    monkeypatch.setattr("app.rag.retriever.embed", no_embedding)
+    routes = ask("Find all API endpoints")
+    assert routes["mode"] == "evidence" and "/login" in routes["answer"]
+    (source,) = routes["sources"]
+    assert source["path"] == "main.py" and source["start_line"] == 2
+    assert source["sha"] == client.get(root).json()["sha"]
+    assert ask("Find all API endpoints", language="JavaScript")["mode"] == "insufficient"
+
+
+def test_model_requires_explicit_consent_even_for_existing_users(client, monkeypatch):
+    register(client)
+    repo_id, _ = upload(client)
+    url = "/api/auth/me"
+    assert client.get(url).json()["provider"] == "evidence"
+    assert client.patch(url, json={"provider": "model"}).status_code == 409
+    with SessionLocal.begin() as db:
+        db.scalar(select(User)).provider = "default"
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        content = '{"answer":"The handler calls verify [S1].","insufficient":false}'
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": content}}]},
+        )
+
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_api_key", secrets.token_urlsafe())
+    monkeypatch.setattr(httpx, "post", post)
+    body = {"repository_id": repo_id, "question": "Where is login?"}
+    assert client.get(url).json()["provider"] == "evidence"
+    assert client.post("/api/chat", json=body).json()["mode"] == "evidence"
+    bug = {"repository_id": repo_id, "error": "TypeError in login"}
+    assert client.post("/api/bugs/investigate", json=bug).json()["mode"] == "evidence"
+    assert not calls
+    enabled = client.patch(url, json={"provider": "model"})
+    assert enabled.json()["provider"] == "model" and settings.llm_api_key not in enabled.text
+    assert client.post("/api/chat", json=body).json()["mode"] == "llm"
+    assert len(calls) == 1
+    assert client.patch(url, json={"provider": "evidence"}).is_success
+    assert client.post("/api/chat", json=body).json()["mode"] == "evidence"
+    assert len(calls) == 1
 
 
 def test_other_user_cannot_read_or_mutate_repository_or_thread(client):

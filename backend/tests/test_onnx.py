@@ -8,7 +8,10 @@ import pytest
 
 import download_model
 from app.config import settings
+from app.models import Chunk
 from app.rag import embeddings
+from app.rag.reranker import rank, score
+from app.rag.terms import rewrite
 
 
 def test_onnx_batching_pooling_and_revision(monkeypatch):
@@ -43,6 +46,18 @@ def test_onnx_batching_pooling_and_revision(monkeypatch):
         embeddings.embed(["text"])
 
 
+@pytest.mark.parametrize("provider", ["onnx", "sentence-transformers"])
+def test_semantic_grounding_requires_strong_evidence(monkeypatch, provider):
+    query = rewrite("Where do we save pictures?")
+    chunk = Chunk(path="media.py", content="def store_image(photo): write_to_disk(photo)")
+    monkeypatch.setattr(settings, "embedding_provider", provider)
+    assert score(chunk, query, 0.5, pinned=False).grounded
+    assert not score(chunk, query, 0.39, pinned=False).grounded
+    assert not score(chunk, rewrite("How does it work?"), 0.9, pinned=False).grounded
+    monkeypatch.setattr(settings, "embedding_provider", "hash")
+    assert not score(chunk, query, 1.0, pinned=False).grounded
+
+
 def test_minilm_semantic_match(monkeypatch):
     pytest.importorskip("onnxruntime")
     pytest.importorskip("tokenizers")
@@ -60,3 +75,19 @@ def test_minilm_semantic_match(monkeypatch):
     assert len(question) == 384
     assert math.hypot(*question) == pytest.approx(1)
     assert np.dot(question, match) > np.dot(question, other)
+
+    # A paraphrase with no shared identifiers must survive the grounding filter.
+    query = rewrite("Where do we save pictures?")
+    chunks = [
+        Chunk(path="media.py", content="def store_image(photo): write_to_disk(photo)"),
+        Chunk(
+            path="math.py",
+            content="def calculate_rectangle_area(width,height): return width * height",
+        ),
+    ]
+    question, *vectors = embeddings.embed([query.text, *(chunk.content for chunk in chunks)])
+    hits = [
+        score(chunk, query, float(np.dot(question, vector)), pinned=False)
+        for chunk, vector in zip(chunks, vectors, strict=True)
+    ]
+    assert [hit.chunk.path for hit in rank(hits, query)] == ["media.py"]

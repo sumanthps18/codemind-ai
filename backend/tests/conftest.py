@@ -16,6 +16,9 @@ os.environ.update(
     JWT_SECRET="test-only-" * 5,
 )
 os.environ["LLM_API_KEY"] = ""
+os.environ["RESEND_API_KEY"] = ""
+os.environ["SMTP_HOST"] = ""
+os.environ["MAIL_FROM"] = ""
 os.environ["RERANKER_MODEL"] = ""
 os.environ["GITHUB_CLIENT_ID"] = ""
 os.environ["GITHUB_CLIENT_SECRET"] = ""

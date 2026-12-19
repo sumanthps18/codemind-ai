@@ -8,7 +8,8 @@ export default function Settings() {
   const { user, setUser, notify, theme, setTheme, initials, repos } = useWorkspace()
   const [params, setParams] = useSearchParams()
   const [name, setName] = useState(user.name)
-  const [provider, setProvider] = useState(user.provider)
+  const savedProvider = user.provider === 'model' ? 'model' : 'evidence'
+  const [provider, setProvider] = useState(savedProvider)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [passwordError, setPasswordError] = useState('')
@@ -24,6 +25,8 @@ export default function Settings() {
     e.preventDefault()
     const form = e.currentTarget
     const data = Object.fromEntries(new FormData(form))
+    // A name change must never restore a model preference revoked in another tab.
+    if (data.provider === savedProvider) delete data.provider
     setBusy(true)
     setError('')
     setPasswordError('')
@@ -77,18 +80,38 @@ export default function Settings() {
         <h3>AI provider</h3>
         <label className="ws-field">
           Answer preference
-          <select name="provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
-            <option value="default">
-              {user.llm_model ? 'Server model · ' + user.llm_model : 'Server default · evidence only'}
-            </option>
+          <select
+            name="provider"
+            value={provider}
+            disabled={!user.llm_model && savedProvider !== 'model'}
+            onChange={(e) => setProvider(e.target.value)}
+            aria-describedby="answer-details"
+          >
             <option value="evidence">Evidence only</option>
+            {user.llm_model ? (
+              <option value="model">Model answers · {user.llm_model}</option>
+            ) : (
+              savedProvider === 'model' && (
+                <option value="model" disabled>
+                  Model answers · Paused
+                </option>
+              )
+            )}
           </select>
         </label>
-        <small>
-          {provider === 'default' && user.llm_model
-            ? 'Questions, error reports and relevant code may be shared with the configured model.'
-            : 'See source matches without sending context to a language model.'}{' '}
-          Model credentials are managed on the server.
+        <small id="answer-details" aria-live="polite">
+          {provider === 'model' ? (
+            user.llm_model ? (
+              'This allows the model to receive your questions, error reports, log excerpts and relevant code.'
+            ) : (
+              'Evidence mode is active. Model answers will resume when a model is available. To opt out, select Evidence only and save.'
+            )
+          ) : (
+            <>
+              {!user.llm_model && 'No model is configured. '}
+              Use indexed sources without sharing questions, reports or code with a language model.
+            </>
+          )}
         </small>
         <ErrorBox error={error} />
         <button className="ws-btn primary" disabled={busy || !name.trim()}>
@@ -117,7 +140,7 @@ export default function Settings() {
               ? 'Linked as @' + user.github_login
               : user.github_enabled
                 ? 'Connect to access your private repositories.'
-                : 'OAuth is not configured on this server. Public repositories and ZIP uploads are available.'}
+                : 'Private GitHub access is unavailable. You can import public repositories or upload a ZIP.'}
           </div>
           {(user.github_enabled || user.github_login) && (
             <button type="button" className="ws-btn" disabled={busy} onClick={github}>
@@ -132,6 +155,13 @@ export default function Settings() {
         </section>
         <form className="ws-panel ws-pad ws-stack" onSubmit={save}>
           <h2>Change password</h2>
+          {typeof user.recovery_enabled === 'boolean' && (
+            <small>
+              {user.recovery_enabled
+                ? 'You can request an email reset link from the sign-in page.'
+                : 'Email recovery is unavailable. Keep your password in a safe place.'}
+            </small>
+          )}
           <label className="ws-field">
             Current password
             <input type="password" autoComplete="current-password" required name="current_password" />

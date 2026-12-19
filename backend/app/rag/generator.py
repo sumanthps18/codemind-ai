@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
+from app.rag.insights import Describe
 from app.rag.retriever import Evidence
 
 log = logging.getLogger(__name__)
@@ -167,15 +168,24 @@ def _debugging_notes(report: str) -> str:
     )
 
 
-def _extract(evidence: list[Evidence], question: str, bug: bool, failed: bool) -> Answer:
+def _extract(
+    evidence: list[Evidence], question: str, bug: bool, failed: bool, describe: Describe | None
+) -> Answer:
     note = (
         "The provider could not return a verifiable answer. Showing retrieved code."
         if failed
         else "Evidence mode · These excerpts come directly from the index."
     )
-    sections = [note]
+    sections = []
+    if failed:
+        sections.append(note)
     if bug:
         sections.append(_debugging_notes(question))
+    summary = describe(evidence[:3]) if describe else ""
+    if summary:
+        sections.append(redact(summary))
+    elif not failed and not bug:
+        sections.append(note)
     sections.append("### Matching source")
     for i, item in enumerate(evidence[:3], 1):
         path = item.path.replace(chr(96), "'")
@@ -199,12 +209,13 @@ def answer(
     *,
     previous: str | None = None,
     bug: bool = False,
-    provider: str = "default",
+    provider: str = "evidence",
+    describe: Describe | None = None,
 ) -> Answer:
     if not evidence:
         return _insufficient()
     remote = (
-        provider == "default" and settings.llm_provider == "openai" and bool(settings.llm_api_key)
+        provider == "model" and settings.llm_provider == "openai" and bool(settings.llm_api_key)
     )
     if remote:
         try:
@@ -219,4 +230,4 @@ def answer(
         ) as exc:
             # Provider errors can echo the question, source, request URL or credentials.
             log.warning("Generation unavailable (%s), using source evidence", type(exc).__name__)
-    return _extract(evidence, question, bug, failed=remote)
+    return _extract(evidence, question, bug, failed=remote, describe=describe)

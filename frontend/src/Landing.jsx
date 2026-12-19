@@ -356,8 +356,8 @@ export default function Landing({ theme, setTheme, user }) {
         <h2>How CodeMind finds relevant code</h2>
         <p>
           Tree-sitter identifies code boundaries. Sentence Transformers and PostgreSQL with pgvector support
-          semantic search alongside keyword matches. The configured language model receives a selection of
-          relevant source excerpts.
+          semantic search alongside keyword matches. CodeMind uses indexed sources by default. If you opt in
+          to a language model, it receives your question and relevant code excerpts.
         </p>
         <Link className="cm-btn" to={start}>
           Get Started

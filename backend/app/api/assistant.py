@@ -15,7 +15,9 @@ from app.core.security import current_user, owned_repo
 from app.db import get_db
 from app.models import Conversation, Investigation, Message, Repository, User, utcnow
 from app.rag.generator import Answer, answer, redact
+from app.rag.insights import describe_matches
 from app.rag.retriever import EmbeddingUnavailable, Filters, StaleIndex, retrieve
+from app.rag.routes import route_inventory
 
 router = APIRouter(tags=["Assistant"])
 DB = Annotated[Session, Depends(get_db)]
@@ -179,17 +181,26 @@ def _respond(
 ) -> Answer:
     if repo.status != "ready":
         raise HTTPException(409, "Wait for indexing to finish first.")
-    try:
-        evidence = retrieve(db, repo, user.id, text, filters, previous)
-    except StaleIndex as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except EmbeddingUnavailable as exc:
-        raise HTTPException(503, str(exc)) from exc
-    # Release the DB connection while waiting on the remote provider.
     user_id, repo_id, sha, provider = user.id, repo.id, repo.sha, user.provider
     indexed_at = repo.indexed_at
-    db.commit()
-    response = answer(evidence, text, previous=previous, provider=provider, bug=bug)
+    response = None if bug else route_inventory(db, repo, user_id, text, filters)
+    if response is None:
+        try:
+            evidence = retrieve(db, repo, user_id, text, filters, previous)
+        except StaleIndex as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except EmbeddingUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        # Release the DB connection while waiting on the remote provider.
+        db.commit()
+        response = answer(
+            evidence,
+            text,
+            previous=previous,
+            provider=provider,
+            bug=bug,
+            describe=describe_matches(db, repo, user_id, text, filters),
+        )
     # A reindex or deletion during generation would make the sources stale.
     current = db.scalar(
         select(Repository.id)

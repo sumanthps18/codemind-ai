@@ -673,7 +673,7 @@ export function Connect() {
         <small>
           Remove secrets before importing. The server retains source files and original ZIPs, including
           excluded files, until you delete the repository.{' '}
-          {user.provider === 'default' &&
+          {user.provider === 'model' &&
             user.llm_model &&
             'Relevant code and questions may be sent to the configured AI provider.'}
         </small>

@@ -24,7 +24,7 @@ To enable generated answers, set `LLM_PROVIDER=openai` on the API and supply `LL
 
 | Setting | Behavior |
 | --- | --- |
-| `EMBEDDING_PROVIDER` | `hash` by default, or `sentence-transformers` for local neural embeddings. |
+| `EMBEDDING_PROVIDER` | `hash` for offline lexical tests, `sentence-transformers` for PyTorch, or `onnx` for CPU MiniLM on Render. |
 | `EMBEDDING_MODEL` | Defaults to `sentence-transformers/all-MiniLM-L6-v2`. Choose a trusted public model or a reviewed local directory. |
 | `EMBEDDING_DIM` | Defaults to 384. The model and PostgreSQL vector column must have identical dimensions. |
 | `RERANKER_MODEL` | Empty by default. Set a single-score CrossEncoder model to enable neural reranking on the API. |
@@ -35,6 +35,12 @@ To enable generated answers, set `LLM_PROVIDER=openai` on the API and supply `LL
 A change to the embedding provider, model identifier or dimension invalidates existing vectors. Reindex each repository after a change. If changing dimensions on an existing PostgreSQL database, first plan a migration for the vector column and any vector index. Changing the environment variable alone leaves the old database schema in place. Changing the generator or reranker does not invalidate embeddings.
 
 If an optional cross-encoder cannot load, the API logs a warning and retains the hybrid ranking. If the configured embedding model cannot load, retrieval reports a service error. Restore the model or reindex with another compatible model before retrying.
+
+## Free deployment
+
+Install `requirements-onnx.txt` and run `python download_model.py` in backend/. The downloader verifies a pinned quantized MiniLM model and tokenizer. This provider requires dimension 384. It batches four inputs, masks padding before mean pooling and normalizes each vector. The model fingerprint includes the upstream revision. The PyTorch provider remains available for other models. Switching backends requires reindexing.
+
+PostgreSQL uses cosine distance with a pgvector HNSW index. Because the index spans repositories, ownership and metadata filters can leave fewer eligible results than requested. In that case the API repeats the sort exactly over the same authorized scope. A GIN index supports keyword ranking.
 
 ## From repository to answer
 

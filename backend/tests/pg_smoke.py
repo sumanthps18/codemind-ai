@@ -15,6 +15,8 @@ from app.workers.indexing import run_once
 
 
 def smoke():
+    if (engine.url.host or "").endswith(".neon.tech"):
+        raise RuntimeError("Use disposable local PostgreSQL for this cleanup-based test")
     if (
         settings.environment != "test"
         or settings.embedded_worker
@@ -23,6 +25,13 @@ def smoke():
         raise RuntimeError("Use PostgreSQL, ENVIRONMENT=test and EMBEDDED_WORKER=false")
     with engine.connect() as db:
         assert db.scalar(text("select extversion from pg_extension where extname='vector'"))
+        assert db.scalar(text("select version_num from alembic_version")) == "0002"
+        assert (
+            db.scalar(
+                text("select indexdef from pg_indexes where indexname='ix_embeddings_cosine'")
+            ).find("vector_cosine_ops")
+            > 0
+        )
         assert db.scalar(text("select relrowsecurity from pg_class where oid='users'::regclass"))
         assert not db.scalar(text("select count(*) from repositories"))
     with TestClient(app) as client:

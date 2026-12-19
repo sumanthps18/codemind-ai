@@ -14,6 +14,7 @@ from app.db import get_db
 from app.models import File, Job, Repository, Symbol, User
 from app.repository.github import preview
 from app.repository.zip_handler import validate_archive
+from app.workers import indexing
 
 router = APIRouter(prefix="/repositories", tags=["Repositories"])
 DB = Annotated[Session, Depends(get_db)]
@@ -94,6 +95,8 @@ def enqueue(db, repo):
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "An indexing job is already in progress.") from None
+    if settings.embedded_worker:
+        indexing.worker_wake.set()
     return list_records(db, repo.user_id, repo.id)[0]
 
 

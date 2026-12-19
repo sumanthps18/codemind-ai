@@ -124,7 +124,16 @@ class Embedding(Record):
     __tablename__ = "embeddings"
     chunk_id: Mapped[int] = parent_id("chunks")
     vector: Mapped[list] = col(Vector(settings.embedding_dim).with_variant(JSON(), "sqlite"))
-    __table_args__ = (UniqueConstraint("chunk_id"),)
+    __table_args__ = (
+        UniqueConstraint("chunk_id"),
+        Index(
+            "ix_embeddings_cosine",
+            "vector",
+            postgresql_using="hnsw",
+            postgresql_ops={"vector": "vector_cosine_ops"},
+            postgresql_with={"m": 12, "ef_construction": 64},
+        ).ddl_if(dialect="postgresql"),
+    )
 
 
 class Symbol(Record):

@@ -7,6 +7,7 @@ import pytest
 scratch = tempfile.TemporaryDirectory()
 os.environ.update(
     DATABASE_URL="sqlite:///" + (Path(scratch.name) / "test.db").as_posix(),
+    DIRECT_DATABASE_URL="",
     ENVIRONMENT="test",
     EMBEDDED_WORKER="false",
     EMBEDDING_PROVIDER="hash",

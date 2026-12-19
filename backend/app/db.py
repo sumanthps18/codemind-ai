@@ -10,7 +10,12 @@ engine = create_engine(
     hide_parameters=True,
     connect_args={"check_same_thread": False, "timeout": 30}
     if sqlite
-    else {"prepare_threshold": None},
+    else {"prepare_threshold": None, "connect_timeout": 15},
+    **(
+        {}
+        if sqlite
+        else {"pool_size": 3, "max_overflow": 2, "pool_recycle": 240, "pool_use_lifo": True}
+    ),
 )
 if sqlite:
 

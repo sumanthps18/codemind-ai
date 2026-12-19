@@ -22,13 +22,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt -r requirements-onnx.txt
+      - run: python download_model.py
       - run: python -m pytest -q
       - run: alembic upgrade head && python -m tests.pg_smoke
         env:
           DATABASE_URL: postgresql+psycopg://postgres:ci-only@localhost:5432/codemind
           ENVIRONMENT: test
           EMBEDDED_WORKER: 'false'
+          EMBEDDING_PROVIDER: onnx
   web:
     runs-on: ubuntu-latest
     defaults:

@@ -103,6 +103,12 @@ def _candidates(db: Session, scope, query: Query, vector: list[float], pinned: b
     rows = {
         chunk.id: (chunk, dist) for chunk, dist in db.execute(base.order_by(distance).limit(36))
     }
+    if len(rows) < 36:
+        # A global HNSW scan may exhaust candidates before the owner, repository
+        # and metadata predicates are applied. An expression forces exact ordering
+        # over the same authorized scope, including on older pgvector releases.
+        exact = base.order_by(distance + 0.0, Chunk.id).limit(36)
+        rows = {chunk.id: (chunk, dist) for chunk, dist in db.execute(exact)}
     words = [w for w in (*query.terms, *query.expanded) if w.isalnum()]
     if words:
         # Keep the expression identical to the GIN index in the migration.

@@ -34,6 +34,9 @@ log = logging.getLogger(__name__)
 STALE = timedelta(minutes=30)
 MAX_CHUNKS = 20_000
 MAX_METADATA = 75_000
+# The web process signals this only after committing a job. The database remains
+# the source of truth, so a restart drains queued work even if the signal was lost.
+worker_wake = threading.Event()
 
 
 class Superseded(Exception):
@@ -371,11 +374,38 @@ def run_once() -> bool:
     return True
 
 
-def run_worker(stop: threading.Event):
+def _next_recovery() -> float | None:
+    """Sleep until the oldest lease can be reclaimed, indefinitely on an empty queue."""
+    with SessionLocal() as db:
+        active = db.execute(
+            select(Job.status, func.min(Job.updated_at))
+            .where(Job.status.in_(("queued", "indexing")))
+            .group_by(Job.status)
+        )
+        deadlines = dict(active.all())
+    if "queued" in deadlines:
+        # Another consumer may have held a row lock during SKIP LOCKED.
+        return 1
+    if "indexing" in deadlines:
+        return max(0.2, (deadlines["indexing"] + STALE - utcnow()).total_seconds())
+    return None
+
+
+def run_worker(stop: threading.Event, *, embedded: bool = False):
     while not stop.is_set():
         try:
-            if not run_once():
-                stop.wait(1)
+            if embedded:
+                # Clear before checking the queue. A commit racing the empty
+                # check will set this event before or during wait().
+                worker_wake.clear()
+                if stop.is_set():
+                    break
+            if run_once():
+                continue
+            if embedded:
+                worker_wake.wait(_next_recovery())
+            else:
+                stop.wait(1)  # A standalone worker cannot observe local web events.
         except Exception as exc:  # noqa: BLE001 - keep polling after transient failures
             log.error("Index queue unavailable (%s)", type(exc).__name__)
             stop.wait(5)

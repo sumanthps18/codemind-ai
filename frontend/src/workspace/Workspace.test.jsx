@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import Workspace from './Workspace'
+import './Assistant'
+import './Explorer'
+import './Graph'
+import { api, upload } from '../api'
+
+vi.mock('../api', () => ({ api: vi.fn(), upload: vi.fn() }))
+configure({ asyncUtilTimeout: 5000 })
+const user = {
+  id: 1,
+  name: 'Sam Example',
+  email: 'sam@example.org',
+  provider: 'evidence',
+  github_enabled: false,
+}
+const repo = {
+  id: 4,
+  source: 'zip',
+  name: 'tiny-server',
+  owner: 'Sam',
+  frameworks: ['FastAPI'],
+  status: 'ready',
+  language: 'Python',
+  file_count: 3,
+  function_count: 8,
+  class_count: 1,
+  overview: {},
+  sha: 'abc',
+}
+const citation = { path: 'main.py', start_line: 1, end_line: 2, language: 'Python', sha: 'abc' }
+let responses
+function mount(page = '/app') {
+  render(
+    <MemoryRouter initialEntries={[page]}>
+      <Routes>
+        <Route
+          path="/app/*"
+          element={
+            <Workspace user={user} theme="light" logout={vi.fn()} setTheme={vi.fn()} setUser={vi.fn()} />
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  )
+  return userEvent.setup()
+}
+beforeEach(() => {
+  responses = {
+    '/repositories': [repo],
+    '/conversations?limit=4': [],
+    '/conversations/count': { count: 0 },
+  }
+  api.mockImplementation(async (path) => {
+    if (!(path in responses)) throw Error('Unexpected request ' + path)
+    return responses[path]
+  })
+})
+afterEach(() => {
+  cleanup()
+  vi.resetAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('Workspace', { timeout: 20000 }, () => {
+  it('renders totals and navigates from dashboard to details', async () => {
+    const person = mount()
+    await screen.findByText('Welcome back, Sam!')
+    await person.click(screen.getByRole('link', { name: 'View all' }))
+    await person.type(await screen.findByRole('searchbox'), 'other')
+    screen.getByText('No matching repositories')
+    await person.clear(screen.getByRole('searchbox'))
+    await person.click(screen.getByText('tiny-server'))
+    screen.getByRole('button', { name: 'Reindex' })
+    screen.getByText('8 functions')
+  })
+  it('gates repository tools when no repository exists', async () => {
+    responses['/repositories'] = []
+    mount('/app/architecture')
+    await screen.findByText('Connect your first repository')
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+  it('rejects unsupported URLs and invalid files before uploading', async () => {
+    const person = mount('/app/connect')
+    await person.type(await screen.findByLabelText('Repository URL'), 'https://other.test/owner/project')
+    await person.click(screen.getByRole('button', { name: 'Preview repository' }))
+    await screen.findByText(/Use a GitHub repository URL/)
+    await person.click(screen.getByRole('button', { name: 'Upload ZIP' }))
+    fireEvent.change(screen.getByLabelText('Choose ZIP file'), {
+      target: { files: [new File(['bad'], 'bad.txt')] },
+    })
+    screen.getByText(/Select a non-empty/)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(upload).not.toHaveBeenCalled()
+  })
+  it('sends a previewed GitHub URL with the selected branch', async () => {
+    const url = 'https://github.com/org/project'
+    responses['/repositories/preview'] = {
+      owner: 'org',
+      name: 'project',
+      default_branch: 'main',
+      branches: ['main', 'dev'],
+    }
+    responses['/repositories/connect'] = repo
+    const person = mount('/app/connect')
+    await person.type(await screen.findByLabelText('Repository URL'), url)
+    await person.click(screen.getByRole('button', { name: 'Preview repository' }))
+    await person.selectOptions(await screen.findByLabelText('Branch'), 'dev')
+    await person.click(screen.getByRole('button', { name: 'Connect and index' }))
+    expect(api).toHaveBeenCalledWith('/repositories/connect', {
+      method: 'POST',
+      body: { url, branch: 'dev', exclusions: [] },
+    })
+    await screen.findByText('Repository connected')
+  })
+  it('sends the question and opens a versioned citation without loading external content', async () => {
+    responses['/conversations?repository_id=4&limit=20&offset=0'] = []
+    responses['/chat'] = { conversation_id: 9 }
+    responses['/conversations/9'] = {
+      repository_id: 4,
+      messages: [
+        {
+          id: 1,
+          role: 'assistant',
+          content: 'See this file. ![img](https://other.test/leak) [external link](https://other.test)',
+          mode: 'llm',
+          sources: [citation],
+        },
+      ],
+    }
+    responses['/repositories/4/files'] = [{ path: 'main.py' }]
+    responses['/repositories/4/files/content?path=main.py&sha=abc'] = {
+      path: 'main.py',
+      content: 'def main():\n    return 1',
+      language: 'Python',
+      symbols: [],
+      endpoints: [],
+      dependencies: [],
+      imported_by: [],
+    }
+    const person = mount('/app/chat?repo=4')
+    const input = await screen.findByLabelText('Ask about your code', {}, { timeout: 7000 })
+    await person.type(input, 'Where is main?{Enter}')
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/chat', {
+        method: 'POST',
+        body: expect.objectContaining({ repository_id: 4, question: 'Where is main?' }),
+      }),
+    )
+    const source = await screen.findByRole('link', { name: /main.py · L1/ })
+    expect(document.querySelector('.ws-answer img, .ws-answer a[href^="https:"]')).toBeNull()
+    await person.click(source)
+    await screen.findByText('File insights')
+    expect(document.querySelectorAll('.ws-code-line.marked').length).toBe(2)
+  }, 15000)
+  it('requires details for a bug report', async () => {
+    const person = mount('/app/bugs')
+    await person.click(await screen.findByRole('button', { name: 'Investigate issue' }))
+    await screen.findByText(/Describe the issue, paste an error/)
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+  it('uploads a ZIP with exclusions and shows indexing progress', async () => {
+    const queued = { ...repo, status: 'indexing', progress: 35 }
+    responses['/repositories'] = [queued]
+    upload.mockImplementation(async (url, body, report) => {
+      report(100)
+      return queued
+    })
+    const person = mount('/app/connect?method=zip')
+    const input = await screen.findByLabelText('Choose ZIP file')
+    await person.upload(input, new File(['archive'], 'tiny-server.zip', { type: 'application/zip' }))
+    await person.click(screen.getByText('Exclude files and folders'))
+    await person.type(screen.getByLabelText(/Additional patterns/), 'docs/*')
+    await person.click(screen.getByRole('button', { name: 'Upload and index' }))
+    await screen.findByText(/35%/)
+    expect(upload.mock.calls[0][1].get('exclusions')).toBe('docs/*')
+    expect(upload.mock.calls[0][1].get('file').name).toBe('tiny-server.zip')
+  })
+  it('updates an account preference without including credentials', async () => {
+    responses['/auth/me'] = { ...user, provider: 'default' }
+    const person = mount('/app/settings')
+    await person.selectOptions(await screen.findByLabelText('Answer preference'), 'default')
+    await person.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText('Settings saved')
+    expect(api).toHaveBeenCalledWith('/auth/me', {
+      method: 'PATCH',
+      body: { name: user.name, provider: 'default' },
+    })
+  })
+  it('uses a parsed symbol for impact analysis and resets the summary on a file change', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    responses['/repositories/4/architecture'] = {
+      overview: { models: [] },
+      files: [
+        {
+          path: 'main.py',
+          symbols: [{ name: 'start', kind: 'function' }],
+          endpoints: [],
+          dependencies: [{ name: 'util', target: 'util.py' }],
+        },
+        { path: 'util.py', symbols: [], endpoints: [], dependencies: [] },
+      ],
+    }
+    responses['/impact/analyze'] = {
+      summary: 'Verify the helper',
+      limitations: ['Static evidence'],
+      functions: [],
+      endpoints: [],
+      tests: [],
+      models: [],
+      related: [],
+      imported_by: [],
+      direct: ['util.py'],
+    }
+    const person = mount('/app/impact')
+    await person.selectOptions(await screen.findByLabelText('Symbol'), 'start')
+    await person.click(screen.getByRole('button', { name: 'Analyze impact' }))
+    await screen.findByText('Verify the helper')
+    expect(api).toHaveBeenCalledWith('/impact/analyze', {
+      method: 'POST',
+      body: { repository_id: 4, path: 'main.py', symbol: 'start' },
+    })
+    await person.selectOptions(screen.getByLabelText('File'), 'util.py')
+    expect(screen.queryByText('Verify the helper')).toBeNull()
+  })
+})

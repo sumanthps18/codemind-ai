@@ -1,0 +1,108 @@
+# Retrieval, answers, and evaluation
+
+CodeMind retrieves code from one indexed repository at a time. The API authenticates the user, checks ownership, and waits for a ready index before looking up evidence. The repository filter also applies to metadata queries and import traversal.
+
+## Choose a runtime
+
+The default development configuration uses deterministic hashed identifier features and displays matching excerpts. This mode works without a model download or an API key. For semantic retrieval, install the additional dependencies in both the API and worker environments. Run commands from `backend/` with its Python environment active.
+
+```sh
+python -m pip install -r requirements-ai.txt
+```
+
+Use matching backend settings in both processes.
+
+```dotenv
+EMBEDDING_PROVIDER=sentence-transformers
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+EMBEDDING_DIM=384
+RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+LLM_PROVIDER=evidence
+```
+
+To enable generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions, JSON object responses, and `max_completion_tokens`. An account can opt into evidence mode even when the server enables generation.
+
+| Setting | Behavior |
+| --- | --- |
+| `EMBEDDING_PROVIDER` | `hash` by default, or `sentence-transformers` for local neural embeddings. |
+| `EMBEDDING_MODEL` | Defaults to `sentence-transformers/all-MiniLM-L6-v2`. Choose a trusted public model or a reviewed local directory. |
+| `EMBEDDING_DIM` | Defaults to 384. The model and PostgreSQL vector column must have identical dimensions. |
+| `RERANKER_MODEL` | Empty by default. Set a single-score CrossEncoder model to enable neural reranking on the API. |
+| `LLM_PROVIDER` | `evidence` by default. `openai` also requires an API key for remote generation. |
+| `LLM_BASE_URL` | Defaults to `https://api.openai.com/v1`. The client appends `/chat/completions`. Use only a trusted endpoint. |
+| `LLM_MODEL` | Defaults to `gpt-4.1-mini`. |
+
+A change to the embedding provider, model identifier or dimension invalidates existing vectors. Reindex each repository after a change. If changing dimensions on an existing PostgreSQL database, first plan a migration for the vector column and any vector index. Changing the environment variable alone leaves the old database schema in place. Changing the generator or reranker does not invalidate embeddings.
+
+If an optional cross-encoder cannot load, the API logs a warning and retains the hybrid ranking. If the configured embedding model cannot load, retrieval reports a service error. Restore the model or reindex with another compatible model before retrying.
+
+## From repository to answer
+
+1. **Index files.** The worker in `app/workers/indexing.py` reads the selected GitHub commit or ZIP. It skips unchanged files by hash when the indexing configuration is compatible. It updates resolved imports for retained files and publishes a replacement index in a transaction. A failed index is unavailable for retrieval until a successful retry.
+2. **Parse and split.** Tree-sitter handles Python, JavaScript, TypeScript and TSX. Other accepted text formats remain searchable. The chunker prefers declaration boundaries and leading comments. Large blocks use windows of up to 64 lines, a target of 1,800 characters and up to five overlapping lines. A long individual line may exceed that target.
+3. **Embed.** The worker adds the path, language and symbol to each passage. It sends groups of up to 64 to the embedding adapter. Sentence Transformers encodes batches of 32 and normalizes vectors. PostgreSQL stores one pgvector value per chunk. SQLite development runs store vectors as JSON and score them locally.
+4. **Retrieve.** The question rewriter splits identifiers, expands a small vocabulary of developer terms and uses the previous question for follow-ups. PostgreSQL combines up to 36 nearest cosine-distance matches with up to 36 full-text matches. Questions about routes can add chunks containing parsed endpoints. Source names, matched terms and similarity contribute to the ranking. With a cross-encoder enabled, the top 30 candidates receive a second ranking combined by reciprocal rank fusion.
+5. **Expand and bound context.** Selected queries follow resolved imports and reverse imports for up to two hops. Retrieval prioritizes distinct paths and includes at most seven excerpts totaling up to 13,000 code characters. Exact path filters keep retrieval inside the chosen file. Filters for language, extension, class or function also constrain the graph search.
+6. **Return verifiable references.** In generation mode, the service sends a JSON payload containing the question and numbered excerpts. The server maps accepted citation IDs back to indexed paths, line ranges and the active revision. A retained chunk may have been created at an earlier revision. Its citation uses the current repository SHA. The API rechecks the repository before saving the result.
+
+A chat request can constrain retrieval directly. The following example assumes repository 1 has a Python file at the given path.
+
+```json
+{
+  "repository_id": 1,
+  "question": "Where does login look up the account?",
+  "filters": {"path": "api.py", "language": "Python", "function": "login", "file_type": "py"}
+}
+```
+
+Send this body to `POST /api/chat` in an authenticated session. All filter fields are optional, including `class_name`. Symbol filters match declared spans, so a matched method can return the enclosing class chunk.
+
+| Response mode | What the result means |
+| --- | --- |
+| `llm` | The provider returned structured text with recognized citation IDs. Check the linked lines to validate the explanation. |
+| `evidence` | The service displays up to three matches. If remote generation failed or references failed validation, the response says so. Bug reports can also include rule-based debugging suggestions. |
+| `insufficient` | Retrieval found no usable context or the provider explicitly abstained. Try a narrower question or check exclusions and indexing status. |
+
+## Privacy and limitations
+
+- Source files, chunks, vectors, chat turns, excerpt snippets and investigation records persist in the backend database. ZIP imports retain their archive for reindexing. Restrict database access, backups and logs accordingly.
+- Embeddings and cross-encoder inference run locally. The first model load can contact the model registry. With OpenAI generation enabled, the configured provider can receive questions, a preceding question, excerpts, paths, symbols, revision information and portions of user-submitted logs. Review the provider's data-handling terms before enabling it for private repositories.
+- File exclusions and pattern-based redaction reduce accidental disclosure. They cannot identify every secret. Remove credentials and personal data from source, archives, prompts and logs before submission. Use evidence mode when source must stay within your deployment.
+- The system prompt marks repository content and logs as untrusted. Generated answers cannot invoke execution tools. Citation checks constrain source IDs and reject common fabricated references. They cannot prove each claim follows from its excerpt. Treat generated fixes and inferred relationships as hypotheses and inspect the underlying lines.
+- Static analysis can miss dynamic imports, framework conventions and runtime dispatch. A bounded answer may omit relevant code. Use the architecture and file views for broader inspection. Hash collisions, model truncation and heuristic query expansion can affect ranking.
+
+## Evaluate an index
+
+Use a private, untracked JSONL file with one labelled case per line. Label against a known revision and retain that revision identifier alongside your results. Each reference uses a repository-relative path and inclusive, one-based line numbers. Empty references mark questions that should lead to abstention.
+
+```jsonl
+{"question":"Where is login implemented?","references":[{"path":"api.py","start_line":2,"end_line":3}],"required_facts":[["login","sign in"],["lookup"]]}
+{"question":"Where is the satellite controller?","references":[]}
+```
+
+Run the standalone CLI using an authorized database connection and a ready repository owned by the chosen user. Replace the example path and IDs.
+
+```sh
+python -m app.rag.evaluation /path/to/cases.jsonl --user-id 1 --repository-id 1
+```
+
+By default the CLI uses evidence mode. Add `--generate` to allow the configured generator subject to the account preference. This may transmit code externally and incur charges. The CLI prints per-case metrics and means without creating conversations.
+
+| Metric | Interpretation |
+| --- | --- |
+| `retrieval_ms` | Time through retrieval, reranking and context selection, excluding answer generation. Initial model loading can affect the first case. |
+| `reciprocal_rank` | Reciprocal of the first passage rank overlapping an expected path and line span. Excluded for abstention cases. |
+| `recall` | Fraction of labelled spans touched by at least one retrieved passage. |
+| `context_line_precision` | Fraction of selected passage lines inside labelled spans. Overlapping chunks contribute separately. |
+| `citation_precision` | Fraction of returned source ranges overlapping at least one labelled span on the same path. |
+| `answer_rubric_pass` | One for correct abstention or for matching at least one literal phrase in every required group outside fenced code. Missing rubrics for answerable cases are excluded from the mean. |
+
+For empty targets, recall rewards an empty result. Precision rewards an empty selection only when no references were expected. The literal rubric is a reproducible proxy. Review factual accuracy manually, especially for paraphrases, negation and causal explanations.
+
+## Operating model-backed deployments
+
+Both API and worker processes need their own access to the embedding model. The API also loads the reranker when configured. Each process caches model instances in memory. Start with one process per service, measure peak memory and request latency on representative repositories, then adjust concurrency. Avoid multiplying model copies through excessive web workers. A dedicated background worker keeps indexing work independent of web request deadlines.
+
+A local CPU smoke test with Python 3.13.5 and Sentence Transformers 5.7.0 encoded two synthetic code samples with `all-MiniLM-L6-v2`. It produced two 384-dimensional vectors with the first squared norm approximately 1.00000013. The configured MiniLM cross-encoder ranked a login function above a geometry function for a session creation query. The two downloaded model weight files totaled about 182 MB, excluding dependencies, tokenizer files and runtime memory. This checks basic compatibility. It does not establish retrieval quality or throughput on a real project.
+
+For faster restarts, prefetch reviewed model snapshots into a persistent cache and set `HF_HOME` consistently. Use `HF_HUB_OFFLINE=1` after confirming every required model is cached. If memory is constrained, disable the optional cross-encoder first and compare retrieval metrics before changing the embedding provider.

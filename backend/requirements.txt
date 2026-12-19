@@ -1,0 +1,17 @@
+fastapi>=0.116,<1
+uvicorn>=0.34,<1
+pydantic-settings>=2.9,<3
+email-validator>=2.2,<3
+SQLAlchemy>=2.0.40,<2.1
+alembic>=1.15,<2
+psycopg[binary]>=3.2,<4
+pgvector>=0.4,<1
+argon2-cffi>=23.1
+PyJWT>=2.10,<3
+cryptography>=45
+python-multipart>=0.0.20
+httpx>=0.28,<1
+tree-sitter>=0.25,<0.26
+tree-sitter-python>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23

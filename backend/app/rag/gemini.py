@@ -1,6 +1,7 @@
 """Direct Gemini generation. All transport credentials stay on the API server."""
 
 import re
+from time import monotonic, sleep
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -64,21 +65,36 @@ def generate(system: str, prompt: str, source_ids: list[str]) -> Reply:
     ):
         raise ProviderConfigurationError
 
-    response = httpx.post(
-        f"{_API}/{model}:generateContent",
-        headers={"x-goog-api-key": key},
-        json={
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": _schema(source_ids),
-                "maxOutputTokens": 2048,
-            },
+    payload = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _schema(source_ids),
+            "maxOutputTokens": 2048,
         },
-        timeout=httpx.Timeout(55, connect=8),
-        follow_redirects=False,
-    )
+    }
+
+    def send(timeout: float) -> httpx.Response:
+        return httpx.post(
+            f"{_API}/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            json=payload,
+            timeout=httpx.Timeout(timeout, connect=8),
+            follow_redirects=False,
+        )
+
+    deadline = monotonic() + 55
+    response = send(55)
+    # Retry only an explicit temporary outage. Never replay an ambiguous timeout,
+    # quota failure or rejected credential, or ignore a longer server wait.
+    if response.status_code == 503:
+        delay = response.headers.get("Retry-After", "1").strip()
+        if delay in {"0", "1", "2", "3"} and deadline - monotonic() > 10 + int(delay):
+            sleep(max(1, int(delay)))
+            remaining = deadline - monotonic()
+            if remaining > 8:
+                response = send(remaining)
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, dict):

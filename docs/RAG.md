@@ -24,6 +24,8 @@ Keep all provider credentials in the API server's secret store. Each account sta
 
 For direct Gemini, create an API key for a [Google AI Studio](https://aistudio.google.com/apikey) Free Tier project with billing disabled. Store it as `GEMINI_API_KEY` and set `LLM_PROVIDER=gemini`. The server uses Google's native generateContent endpoint and structured JSON responses. It ignores the OpenAI-compatible key, model and base URL. A failed request falls back to the index without forwarding evidence to a second provider. If Google requests [project verification](https://aistudio.google.com/docs/verification), complete the mobile verification in AI Studio. Check [free-tier availability](https://aistudio.google.com/docs/pricing#gemini-35-flash-lite) before changing the model.
 
+If Gemini returns HTTP 503, the API can retry once after a short pause when enough time remains. A second failure, a long retry delay, a timeout or a quota error returns indexed evidence. CodeMind never switches to another provider automatically.
+
 Google may use free-tier inputs and outputs to improve its products, and human reviewers may read them. Keep **Evidence only** for sensitive, confidential or personal information. See the [unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services).
 
 For OpenAI-compatible generation, set `LLM_PROVIDER=openai` and supply `LLM_API_KEY`. The provider must accept OpenAI-style chat completions and JSON object responses. The client uses `max_tokens` for Vercel AI Gateway and `max_completion_tokens` for other compatible endpoints.

@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.config import settings
+from app.rag import gemini
 from app.rag.generator import answer
 from app.rag.retriever import Evidence
 
@@ -129,7 +130,7 @@ def test_only_opted_in_users_with_retrieved_code(direct, monkeypatch):
         (403, "FREE_TIER_VERIFICATION_REQUIRED", "verification"),
         (403, "customer_verification_required", "access"),
         (429, "", "rate_limit"),
-        (503, "", "upstream"),
+        (500, "", "upstream"),
     ],
 )
 def test_safe_upstream_error(direct, caplog, status, reason, category):
@@ -173,6 +174,43 @@ def test_invalid_completion_falls_back_once(direct, caplog, payload, category):
     assert len(calls) == 1
     assert f"category={category} " in caplog.text
     assert "sensitive-detail" not in result.answer + caplog.text
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_one_retry_for_temporary_unavailability(direct, monkeypatch, recovers):
+    calls, waits = [], []
+    monkeypatch.setattr(gemini, "sleep", waits.append)
+
+    def post(url, **options):
+        assert url == URL
+        calls.append(options)
+        request = httpx.Request("POST", url)
+        if recovers and len(calls) == 2:
+            return httpx.Response(200, request=request, json=generated(("Uses find.", ["S2"])))
+        return httpx.Response(503, request=request, headers={"Retry-After": "2"})
+
+    monkeypatch.setattr(httpx, "post", post)
+    result = answer(SOURCES, "lookup", provider="gemini")
+    assert waits == [2] and len(calls) == 2
+    assert calls[0]["json"] == calls[1]["json"]
+    assert calls[1]["timeout"].read <= calls[0]["timeout"].read
+    if recovers:
+        assert result.mode == "llm" and result.answer == "Uses find. [1]"
+    else:
+        assert result.mode == "evidence" and "HTTP 503" in result.answer
+
+
+@pytest.mark.parametrize("delay,elapsed", [("60", 1), ("invalid", 1), ("1", 52)])
+def test_long_wait_or_slow_failure_does_not_retry(direct, monkeypatch, delay, elapsed):
+    times = iter([0, elapsed])
+    monkeypatch.setattr(gemini, "monotonic", lambda: next(times))
+    monkeypatch.setattr(gemini, "sleep", lambda _: pytest.fail("Unexpected retry"))
+    response = httpx.Response(
+        503, request=httpx.Request("POST", URL), headers={"Retry-After": delay}
+    )
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
+    result = answer(SOURCES, "lookup", provider="gemini")
+    assert result.mode == "evidence" and "HTTP 503" in result.answer
 
 
 def test_gemini_can_abstain(direct):

@@ -46,9 +46,20 @@ def completion(text, reason="STOP"):
     return {"candidates": [{"finishReason": reason, "content": {"parts": parts}}]}
 
 
+def generated(*paragraphs):
+    return completion(
+        json.dumps(
+            {
+                "insufficient": False,
+                "paragraphs": [{"text": text, "sources": sources} for text, sources in paragraphs],
+            }
+        )
+    )
+
+
 @pytest.mark.parametrize("bug", [True, False])
 def test_direct_transport_and_citations(direct, bug):
-    calls = direct(completion(json.dumps({"answer": "Uses find [S2].", "insufficient": False})))
+    calls = direct(generated(("Uses find.", ["S2"])))
     extra = Evidence(
         "settings.py", "python", None, "abc", 1, 1, "key = 'AQ.syntheticsynthetictest'"
     )
@@ -60,19 +71,43 @@ def test_direct_transport_and_citations(direct, bug):
         provider="gemini",
     )
     assert result.mode == "llm"
-    assert result.answer == "Uses find [1]."
+    assert result.answer == "Uses find. [1]"
     assert result.sources == [SOURCES[1].source()]
     (body,) = calls
     assert ("bug report" in body["systemInstruction"]["parts"][0]["text"]) == bug
     config = body["generationConfig"]
     assert config["responseMimeType"] == "application/json"
-    assert config["responseJsonSchema"]["required"] == ["answer", "insufficient"]
+    schema = config["responseJsonSchema"]
+    assert schema["required"] == ["insufficient", "paragraphs"]
+    ids = schema["properties"]["paragraphs"]["items"]["properties"]["sources"]
+    assert ids["minItems"] == 1 and ids["items"]["enum"] == ["S1", "S2", "S3"]
     prompt = json.loads(body["contents"][0]["parts"][0]["text"])
     assert prompt["previous_question"] == ""
     assert "[redacted]" in prompt["question"]
     assert "[redacted]" in prompt["excerpts"][2]["code"]
     for value in ("private-value", "synthetic", "unrelated history"):
         assert value not in json.dumps(body)
+
+
+def test_multiple_paragraphs_with_validated_filenames(direct):
+    direct(
+        generated(
+            ("Lookup uses find in users.py.", ["S2", "S2"]), ("Profile calls lookup.", ["S1", "S2"])
+        )
+    )
+    result = answer(SOURCES, "Describe the workflow.", provider="gemini")
+    assert result.mode == "llm"
+    assert result.answer == "Lookup uses find in users.py. [1]\n\nProfile calls lookup. [2] [1]"
+    assert result.sources == [SOURCES[1].source(), SOURCES[0].source()]
+
+
+def test_framework_name_with_package_evidence_is_not_a_filename(direct):
+    manifest = Evidence("package.json", "json", None, "abc", 1, 1, '{"dependencies":{"next":"1"}}')
+    direct(generated(("This project uses Next.js.", ["S1"])))
+    assert answer([manifest], "What stack?", provider="gemini").mode == "llm"
+    assert answer(SOURCES, "What stack?", provider="gemini").mode == "evidence"
+    direct(generated(("See lib/Next.js", ["S1"])))
+    assert answer([manifest], "What stack?", provider="gemini").mode == "evidence"
 
 
 def test_only_opted_in_users_with_retrieved_code(direct, monkeypatch):
@@ -113,8 +148,16 @@ def test_safe_upstream_error(direct, caplog, status, reason, category):
 @pytest.mark.parametrize(
     "payload,category",
     [
-        (completion('{"answer":"See [S9].","insufficient":false}'), "citation"),
-        (completion('{"answer":"No citation.","insufficient":false}'), "citation"),
+        (generated(("See this.", ["S9"])), "citation"),
+        (generated(("No citation.", [])), "citation"),
+        (generated(("Unsupported [S1]", ["S2"])), "citation"),
+        (generated(("Look at api.py", ["S2"])), "citation"),
+        (generated(("See fake/api.py", ["S1"])), "citation"),
+        (generated(("See api.py:999", ["S1"])), "citation"),
+        (generated(("See lines 1000-1050", ["S1"])), "citation"),
+        (generated(("Look at https://example.org", ["S1"])), "citation"),
+        (generated(("Supported.", ["S1"]), ("No source.", [])), "citation"),
+        (generated(), "citation"),
         (completion("malformed"), "format"),
         (completion("incomplete", "MAX_TOKENS"), "response"),
         (completion("withheld", "SAFETY"), "blocked"),
@@ -133,6 +176,6 @@ def test_invalid_completion_falls_back_once(direct, caplog, payload, category):
 
 
 def test_gemini_can_abstain(direct):
-    direct(completion('{"answer":"","insufficient":true}'))
+    direct(completion('{"paragraphs":[],"insufficient":true}'))
     result = answer(SOURCES, "lookup", provider="gemini")
     assert result.mode == "insufficient" and not result.sources

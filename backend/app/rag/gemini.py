@@ -3,22 +3,55 @@
 import re
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import settings
 from app.rag.provider import BlockedCompletion, ProviderConfigurationError
 
 _API = "https://generativelanguage.googleapis.com/v1beta/models"
-_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "answer": {"type": "string", "description": "Markdown with citations such as [S1]."},
-        "insufficient": {"type": "boolean"},
-    },
-    "required": ["answer", "insufficient"],
-}
 
 
-def generate(system: str, prompt: str) -> str:
+class Paragraph(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(min_length=1, max_length=14000)
+    sources: list[str]
+
+
+class Reply(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    insufficient: bool
+    paragraphs: list[Paragraph] = Field(max_length=24)
+
+
+def _schema(source_ids: list[str]) -> dict:
+    # Ask for IDs separately so the model never needs to format a source link.
+    return {
+        "type": "object",
+        "properties": {
+            "insufficient": {"type": "boolean"},
+            "paragraphs": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "Explanation without citations."},
+                        "sources": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": len(source_ids),
+                            "items": {"type": "string", "enum": source_ids},
+                        },
+                    },
+                    "required": ["text", "sources"],
+                },
+            },
+        },
+        "required": ["insufficient", "paragraphs"],
+    }
+
+
+def generate(system: str, prompt: str, source_ids: list[str]) -> Reply:
     key = settings.gemini_api_key.strip()
     model = settings.gemini_model
     if (
@@ -39,7 +72,7 @@ def generate(system: str, prompt: str) -> str:
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseJsonSchema": _SCHEMA,
+                "responseJsonSchema": _schema(source_ids),
                 "maxOutputTokens": 2048,
             },
         },
@@ -75,4 +108,4 @@ def generate(system: str, prompt: str) -> str:
     )
     if not answer.strip():
         raise ValueError("Empty completion")
-    return answer
+    return Reply.model_validate_json(answer)

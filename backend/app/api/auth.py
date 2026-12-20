@@ -46,7 +46,7 @@ class Registration(BaseModel):
 
 class Profile(BaseModel):
     name: Name | None = None
-    provider: Literal["default", "evidence", "model"] | None = None
+    provider: Literal["default", "evidence", "model", "gemini"] | None = None
     current_password: str | None = Field(None, max_length=128)
     password: Password | None = None
 
@@ -64,20 +64,20 @@ def recovery_enabled() -> bool:
     return bool(settings.mail_from and (settings.resend_api_key or settings.smtp_host))
 
 
-def available_model() -> str | None:
-    if settings.llm_provider == "openai" and settings.llm_api_key:
-        return settings.llm_model
-    return None
-
-
 def profile(db, user):
     handle = db.scalar(select(GithubAccount.login).filter_by(user_id=user.id))
+    # Consent follows the selected service. Keep a paused choice visible for revocation.
+    active = settings.model_preference
+    preference = user.provider if user.provider in ("model", "gemini") else "evidence"
+    if active and preference != active:
+        preference = "evidence"
     return {
         "id": user.id,
         "name": user.name,
         "email": user.email,
-        "provider": "model" if user.provider == "model" else "evidence",
-        "llm_model": available_model(),
+        "provider": preference,
+        "llm_provider": settings.llm_provider if active else None,
+        "llm_model": settings.active_model,
         "max_upload_mb": settings.max_upload_mb,
         "github_login": handle,
         "github_enabled": bool(settings.github_client_id and settings.github_client_secret),
@@ -130,10 +130,13 @@ def change(
         user.session_version += 1
         user.reset_digest = user.reset_expiry = None
     if body.provider:
-        if body.provider == "model" and user.provider != "model" and not available_model():
-            raise HTTPException(409, "No model is available. Keep evidence mode enabled.")
-        # A legacy server-default preference never constitutes consent to share code.
-        user.provider = "model" if body.provider == "model" else "evidence"
+        if body.provider in ("default", "evidence"):
+            user.provider = "evidence"
+        else:
+            # A stale form must never opt the account into a different provider.
+            if body.provider != settings.model_preference:
+                raise HTTPException(409, "That model provider is unavailable. Refresh Settings.")
+            user.provider = body.provider
     if body.name:
         user.name = body.name
     db.commit()

@@ -23,6 +23,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { api, upload } from '../api'
+import { geminiNotice, modelPreferences } from './model'
 import {
   ago,
   Confirm,
@@ -481,6 +482,7 @@ export function RepositoryDetails() {
 
 export function Connect() {
   const { user, refresh, update, notify } = useWorkspace()
+  const { activeProvider } = modelPreferences(user)
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const [method, setMethod] = useState(() => (params.get('method') === 'zip' ? 'zip' : 'github'))
@@ -673,9 +675,8 @@ export function Connect() {
         <small>
           Remove secrets before importing. The server retains source files and original ZIPs, including
           excluded files, until you delete the repository.{' '}
-          {user.provider === 'model' &&
-            user.llm_model &&
-            'Relevant code and questions may be sent to the configured AI provider.'}
+          {activeProvider === 'model' && 'Relevant code and questions may be sent to the configured AI provider.'}
+          {activeProvider === 'gemini' && 'Relevant code and questions may be sent to Gemini. ' + geminiNotice}
         </small>
         <ErrorBox error={error} />
         {busy ? (

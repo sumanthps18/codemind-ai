@@ -69,7 +69,24 @@ class Settings(BaseSettings):
     llm_api_key: str = Field(default="", repr=False)
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4.1-mini"
-    llm_provider: Literal["openai", "evidence"] = "evidence"
+    llm_provider: Literal["openai", "gemini", "evidence"] = "evidence"
+    gemini_api_key: str = Field(default="", repr=False)
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", pattern=r"^gemini-[a-z0-9.-]{1,80}$")
+
+    @property
+    def active_model(self) -> str | None:
+        if self.llm_provider == "gemini" and self.gemini_api_key.strip():
+            return self.gemini_model
+        if self.llm_provider == "openai" and self.llm_api_key.strip():
+            return self.llm_model.strip() or None
+        return None
+
+    @property
+    def model_preference(self) -> str | None:
+        # Only an explicit opt-in for the active service allows sharing excerpts.
+        if not self.active_model:
+            return None
+        return "gemini" if self.llm_provider == "gemini" else "model"
 
     @property
     def production(self):

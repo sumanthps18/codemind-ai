@@ -3,13 +3,16 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { FolderGit2, Github, Moon, Sun } from 'lucide-react'
 import { api } from '../api'
 import { ErrorBox, route, useWorkspace } from './shared'
+import { geminiNotice, modelPreferences } from './model'
 
 export default function Settings() {
   const { user, setUser, notify, theme, setTheme, initials, repos } = useWorkspace()
   const [params, setParams] = useSearchParams()
   const [name, setName] = useState(user.name)
-  const savedProvider = user.provider === 'model' ? 'model' : 'evidence'
-  const [provider, setProvider] = useState(savedProvider)
+  const { saved: savedProvider, available } = modelPreferences(user)
+  const [selection, setSelection] = useState('')
+  const provider = selection === 'evidence' || selection === available ? selection : savedProvider
+  const modelLabel = (available || savedProvider) === 'gemini' ? 'Gemini answers' : 'Model answers'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [passwordError, setPasswordError] = useState('')
@@ -34,6 +37,7 @@ export default function Settings() {
       const updated = await api('/auth/me', { method: 'PATCH', body: data })
       setUser(updated)
       if (data.password) form.reset()
+      else setSelection('')
       notify('Settings saved')
     } catch (err) {
       if (data.password) setPasswordError(err.message)
@@ -83,35 +87,41 @@ export default function Settings() {
           <select
             name="provider"
             value={provider}
-            disabled={!user.llm_model && savedProvider !== 'model'}
-            onChange={(e) => setProvider(e.target.value)}
+            disabled={!available && savedProvider === 'evidence'}
+            onChange={(e) => setSelection(e.target.value)}
             aria-describedby="answer-details"
           >
             <option value="evidence">Evidence only</option>
-            {user.llm_model ? (
-              <option value="model">Model answers · {user.llm_model}</option>
+            {available ? (
+              <option value={available}>
+                {modelLabel} · {user.llm_model}
+              </option>
             ) : (
-              savedProvider === 'model' && (
-                <option value="model" disabled>
-                  Model answers · Paused
+              savedProvider !== 'evidence' && (
+                <option value={savedProvider} disabled>
+                  {modelLabel} · Paused
                 </option>
               )
             )}
           </select>
         </label>
         <small id="answer-details" aria-live="polite">
-          {provider === 'model' ? (
-            user.llm_model ? (
-              'This allows the model to receive your questions, error reports, log excerpts and relevant code.'
-            ) : (
-              'Evidence mode is active. Model answers will resume when a model is available. To opt out, select Evidence only and save.'
-            )
-          ) : (
+          {provider === 'evidence' ? (
             <>
-              {!user.llm_model && 'No model is configured. '}
+              {!available && 'No model is configured. '}
               Use indexed sources without sharing questions, reports or code with a language model.
             </>
+          ) : !available ? (
+            <>
+              Evidence mode is active. {modelLabel} will resume when this provider is available. To opt out,
+              select Evidence only and save.
+            </>
+          ) : provider === 'gemini' ? (
+            'This allows Google Gemini to receive your questions, error reports, log excerpts and relevant code.'
+          ) : (
+            'This allows the model to receive your questions, error reports, log excerpts and relevant code.'
           )}
+          {provider === 'gemini' && ' ' + geminiNotice}
         </small>
         <ErrorBox error={error} />
         <button className="ws-btn primary" disabled={busy || !name.trim()}>

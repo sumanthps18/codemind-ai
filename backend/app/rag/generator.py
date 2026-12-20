@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
+from app.rag import gemini
 from app.rag.insights import Describe
 from app.rag.provider import (
     Failure,
@@ -43,7 +44,7 @@ _UNSAFE_REFERENCE = re.compile(
     re.IGNORECASE,
 )
 _SECRET = re.compile(
-    r"(?:\b(?:sk-|gh[pousr]_|github_pat_|vck_|AIza)[A-Za-z0-9_-]{12,})"
+    r"(?:\b(?:sk-|gh[pousr]_|github_pat_|vck_|AIza|AQ\.)[A-Za-z0-9_-]{12,})"
     r"|(?:\b(?:authorization|cookie)\b['\"]?\s*[:=][^\r\n]+)"
     r"|(?:\b(?:Bearer|Basic)\s+\S+)"
     r"|(?:\b\w+://[^/\s:]+:[^/\s@]+@)"
@@ -107,7 +108,6 @@ def _generate(
     previous: str | None,
     bug: bool,
 ) -> Answer:
-    check_configuration()
     payload = {
         "question": redact(question),
         "previous_question": redact(previous)[:800] if previous and is_follow_up(question) else "",
@@ -119,6 +119,11 @@ def _generate(
             for i, item in enumerate(evidence, 1)
         ],
     }
+    system = _SYSTEM + ("\n" + _BUG if bug else "")
+    prompt = json.dumps(payload, ensure_ascii=False)
+    if settings.llm_provider == "gemini":
+        return _ground(gemini.generate(system, prompt), evidence)
+    check_configuration()
     # Gateway's Chat Completions adapter advertises max_tokens for these models.
     token_limit = "max_tokens" if is_gateway() else "max_completion_tokens"
     response = httpx.post(
@@ -129,8 +134,8 @@ def _generate(
             "response_format": {"type": "json_object"},
             token_limit: 1800,
             "messages": [
-                {"role": "system", "content": _SYSTEM + ("\n" + _BUG if bug else "")},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
             ],
         },
         timeout=httpx.Timeout(55, connect=8),
@@ -233,9 +238,8 @@ def answer(
 ) -> Answer:
     if not evidence:
         return _insufficient()
-    remote = (
-        provider == "model" and settings.llm_provider == "openai" and bool(settings.llm_api_key)
-    )
+    # Legacy consent for a different remote service never enables this provider.
+    remote = settings.model_preference is not None and provider == settings.model_preference
     issue = None
     if remote:
         try:

@@ -1,0 +1,138 @@
+import json
+
+import httpx
+import pytest
+
+from app.config import settings
+from app.rag.generator import answer
+from app.rag.retriever import Evidence
+
+SOURCES = [
+    Evidence("api.py", "python", "profile", "abc", 1, 2, "def profile():\n    return lookup()"),
+    Evidence("users.py", "python", "lookup", "abc", 3, 4, "def lookup():\n    return db.find()"),
+]
+URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+)
+
+
+@pytest.fixture
+def direct(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "synthetic-google-only")
+    monkeypatch.setattr(settings, "llm_api_key", "synthetic-other-service")
+    monkeypatch.setattr(settings, "llm_base_url", "https://ai-gateway.vercel.sh/v1")
+    monkeypatch.setattr(settings, "llm_model", "openai/gpt-4.1-mini")
+    calls = []
+
+    def respond(payload, status=200):
+        def post(url, **kwargs):
+            assert url == URL
+            assert kwargs["headers"] == {"x-goog-api-key": "synthetic-google-only"}
+            assert kwargs["follow_redirects"] is False
+            calls.append(kwargs["json"])
+            if isinstance(payload, Exception):
+                raise payload
+            return httpx.Response(status, json=payload, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(httpx, "post", post)
+        return calls
+
+    return respond
+
+
+def completion(text, reason="STOP"):
+    parts = [{"text": "private reasoning", "thought": True}, {"text": text}]
+    return {"candidates": [{"finishReason": reason, "content": {"parts": parts}}]}
+
+
+@pytest.mark.parametrize("bug", [True, False])
+def test_direct_transport_and_citations(direct, bug):
+    calls = direct(completion(json.dumps({"answer": "Uses find [S2].", "insufficient": False})))
+    extra = Evidence(
+        "settings.py", "python", None, "abc", 1, 1, "key = 'AQ.syntheticsynthetictest'"
+    )
+    result = answer(
+        [*SOURCES, extra],
+        "Explain lookup. password=private-value",
+        previous="unrelated history",
+        bug=bug,
+        provider="gemini",
+    )
+    assert result.mode == "llm"
+    assert result.answer == "Uses find [1]."
+    assert result.sources == [SOURCES[1].source()]
+    (body,) = calls
+    assert ("bug report" in body["systemInstruction"]["parts"][0]["text"]) == bug
+    config = body["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"]["required"] == ["answer", "insufficient"]
+    prompt = json.loads(body["contents"][0]["parts"][0]["text"])
+    assert prompt["previous_question"] == ""
+    assert "[redacted]" in prompt["question"]
+    assert "[redacted]" in prompt["excerpts"][2]["code"]
+    for value in ("private-value", "synthetic", "unrelated history"):
+        assert value not in json.dumps(body)
+
+
+def test_only_opted_in_users_with_retrieved_code(direct, monkeypatch):
+    calls = direct({})
+    for pref in ("default", "evidence", "model"):
+        assert answer(SOURCES, "lookup", provider=pref).mode == "evidence"
+    assert answer([], "lookup", provider="gemini").mode == "insufficient"
+    for key in ("", "vck_fake", "sk-fake", "bad key"):
+        monkeypatch.setattr(settings, "gemini_api_key", key)
+        assert answer(SOURCES, "lookup", provider="gemini").mode == "evidence"
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "status,reason,category",
+    [
+        (400, "API_KEY_INVALID", "authentication"),
+        (401, "", "authentication"),
+        (403, "FREE_TIER_VERIFICATION_REQUIRED", "verification"),
+        (403, "customer_verification_required", "access"),
+        (429, "", "rate_limit"),
+        (503, "", "upstream"),
+    ],
+)
+def test_safe_upstream_error(direct, caplog, status, reason, category):
+    calls = direct(
+        {"error": {"message": "sensitive-detail", "details": [{"reason": reason}]}}, status
+    )
+    result = answer(SOURCES, "lookup", provider="gemini")
+    assert result.mode == "evidence"
+    assert f"HTTP {status}" in result.answer
+    assert f"category={category} status={status}" in caplog.text
+    assert len(calls) == 1
+    for text in ("sensitive-detail", "synthetic-google-only", "Vercel"):
+        assert text not in result.answer + caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload,category",
+    [
+        (completion('{"answer":"See [S9].","insufficient":false}'), "citation"),
+        (completion('{"answer":"No citation.","insufficient":false}'), "citation"),
+        (completion("malformed"), "format"),
+        (completion("incomplete", "MAX_TOKENS"), "response"),
+        (completion("withheld", "SAFETY"), "blocked"),
+        ({"promptFeedback": {"blockReason": "SAFETY"}}, "blocked"),
+        ({"candidates": []}, "format"),
+        (httpx.ReadTimeout("sensitive-detail"), "timeout"),
+    ],
+)
+def test_invalid_completion_falls_back_once(direct, caplog, payload, category):
+    calls = direct(payload)
+    result = answer(SOURCES, "lookup", provider="gemini")
+    assert result.mode == "evidence" and result.sources
+    assert len(calls) == 1
+    assert f"category={category} " in caplog.text
+    assert "sensitive-detail" not in result.answer + caplog.text
+
+
+def test_gemini_can_abstain(direct):
+    direct(completion('{"answer":"","insufficient":true}'))
+    result = answer(SOURCES, "lookup", provider="gemini")
+    assert result.mode == "insufficient" and not result.sources

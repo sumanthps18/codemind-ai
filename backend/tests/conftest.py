@@ -16,6 +16,8 @@ os.environ.update(
     JWT_SECRET="test-only-" * 5,
 )
 os.environ["LLM_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL"] = "gemini-3.5-flash-lite"
 os.environ["RESEND_API_KEY"] = ""
 os.environ["SMTP_HOST"] = ""
 os.environ["MAIL_FROM"] = ""

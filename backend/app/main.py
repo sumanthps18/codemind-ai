@@ -28,7 +28,9 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 async def lifespan(app):
     if sqlite:
         Base.metadata.create_all(engine)
-    if settings.production and settings.llm_provider == "openai" and settings.llm_api_key:
+    if settings.production and settings.model_preference == "gemini":
+        logging.getLogger("uvicorn.error").info("Direct Gemini generation configured")
+    elif settings.production and settings.model_preference == "model":
         # Safe routing diagnostic. Never write a configured URL, model name or key.
         logging.getLogger("uvicorn.error").info(
             "Generation configured, Vercel Gateway routing=%s", is_gateway()

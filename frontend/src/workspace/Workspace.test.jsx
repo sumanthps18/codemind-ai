@@ -18,6 +18,7 @@ const user = {
   provider: 'evidence',
   github_enabled: false,
 }
+const gemini = { ...user, llm_provider: 'gemini', llm_model: 'gemini-test' }
 const repo = {
   id: 4,
   source: 'zip',
@@ -203,6 +204,18 @@ describe('Workspace', { timeout: 20000 }, () => {
     mount('/app/bugs', { ...user, provider: 'model', llm_model: 'example-model' })
     await screen.findByText(/report, log excerpts and relevant code may be shared with example-model/)
   })
+  it.each(['/app/chat?repo=4', '/app/bugs', '/app/connect'])(
+    'warns about free-tier data use for Gemini on %s',
+    async (page) => {
+      mount(page, { ...gemini, provider: 'gemini' })
+      await screen.findByText(/Google may use submitted questions and code.*sensitive or confidential/)
+    },
+  )
+  it('shows evidence mode in chat when the saved choice is for a different provider', async () => {
+    mount('/app/chat?repo=4', { ...gemini, provider: 'model' })
+    await screen.findByText('Evidence mode · Indexed code and references')
+    expect(screen.queryByText(/Google may use/)).toBeNull()
+  })
   it.each([
     ['default', 'example-model', false],
     ['model', null, false],
@@ -232,23 +245,28 @@ describe('Workspace', { timeout: 20000 }, () => {
     expect(upload.mock.calls[0][1].get('exclusions')).toBe('docs/*')
     expect(upload.mock.calls[0][1].get('file').name).toBe('tiny-server.zip')
   })
-  it('opts into an available model only on save and without credentials', async () => {
-    const profile = { ...user, llm_model: 'example-model' }
-    responses['/auth/me'] = { ...profile, provider: 'model' }
+  it.each([
+    ['model', { ...user, llm_model: 'example-model' }],
+    ['gemini', gemini],
+  ])('opts into %s only on save and without credentials', async (provider, profile) => {
+    responses['/auth/me'] = { ...profile, provider }
     const person = mount('/app/settings', profile)
-    await person.selectOptions(await screen.findByLabelText('Answer preference'), 'model')
+    await person.selectOptions(await screen.findByLabelText('Answer preference'), provider)
     expect(api).not.toHaveBeenCalledWith('/auth/me', expect.anything())
     await person.click(screen.getByRole('button', { name: 'Save changes' }))
     await screen.findByText('Settings saved')
     expect(api).toHaveBeenCalledWith('/auth/me', {
       method: 'PATCH',
-      body: { name: user.name, provider: 'model' },
+      body: { name: user.name, provider },
     })
   })
-  it('allows opt-out while the model is unavailable', async () => {
+  it.each([
+    ['model', 'Model answers', { ...user, llm_model: null }],
+    ['gemini', 'Gemini answers', { ...user, llm_model: null, llm_provider: null }],
+  ])('allows opt-out while %s is unavailable', async (provider, label, profile) => {
     responses['/auth/me'] = user
-    const person = mount('/app/settings', { ...user, provider: 'model', llm_model: null })
-    await screen.findByText(/Model answers will resume/)
+    const person = mount('/app/settings', { ...profile, provider })
+    await screen.findByText(new RegExp(label + ' will resume'))
     expect(screen.getByRole('option', { name: /Paused/, selected: true }).disabled).toBe(true)
     await person.selectOptions(screen.getByLabelText('Answer preference'), 'evidence')
     await person.click(screen.getByRole('button', { name: 'Save changes' }))
@@ -258,8 +276,23 @@ describe('Workspace', { timeout: 20000 }, () => {
       body: { name: user.name, provider: 'evidence' },
     })
   })
-  it('does not resubmit a saved model preference on a display name change', async () => {
-    const profile = { ...user, provider: 'model', llm_model: 'example-model' }
+  it('turns off active Gemini sharing by saving evidence mode', async () => {
+    responses['/auth/me'] = gemini
+    const person = mount('/app/settings', { ...gemini, provider: 'gemini' })
+    const choice = await screen.findByLabelText('Answer preference')
+    expect(choice.value).toBe('gemini')
+    await person.selectOptions(choice, 'evidence')
+    await person.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText('Settings saved')
+    expect(api).toHaveBeenCalledWith('/auth/me', {
+      method: 'PATCH',
+      body: { name: user.name, provider: 'evidence' },
+    })
+  })
+  it.each([
+    { ...user, provider: 'model', llm_model: 'example-model' },
+    { ...gemini, provider: 'gemini' },
+  ])('does not resubmit a saved $provider preference on a display name change', async (profile) => {
     responses['/auth/me'] = { ...profile, name: 'New name' }
     const person = mount('/app/settings', profile)
     const name = await screen.findByLabelText('Display name')

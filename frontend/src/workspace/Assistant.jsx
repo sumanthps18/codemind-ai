@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api'
+import { geminiNotice, modelPreferences } from './model'
 import { Confirm, Empty, ErrorBox, Loader, route, Skeleton, useLoad, useWorkspace } from './shared'
 import { Answer } from './Code'
 import './tools.css'
@@ -34,6 +35,7 @@ const filters = [
 
 function Chat({ id, refresh }) {
   const { repo, user, initials } = useWorkspace()
+  const { activeProvider } = modelPreferences(user)
   const thread = useLoad(id ? '/conversations/' + encodeURIComponent(id) : null)
   const messages = thread.data?.repository_id === repo.id ? thread.data.messages : []
   const [input, setInput] = useState('')
@@ -220,9 +222,10 @@ function Chat({ id, refresh }) {
           </button>
         </div>
         <small>
-          {user.provider !== 'model' || !user.llm_model
+          {!activeProvider
             ? 'Evidence mode · Indexed code and references'
             : 'Model ' + user.llm_model + ' · Verify answers against the sources'}
+          {activeProvider === 'gemini' && '. ' + geminiNotice}
         </small>
       </form>
     </section>
@@ -323,6 +326,7 @@ function Conversations() {
 
 function Investigation() {
   const { repo, user } = useWorkspace()
+  const { activeProvider } = modelPreferences(user)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
@@ -380,9 +384,9 @@ function Investigation() {
         <small>
           Remove credentials and personal information. Logs can contain up to 50,000 characters. Analysis
           uses up to 4,000 characters from the beginning and end.{' '}
-          {user.provider === 'model' &&
-            user.llm_model &&
+          {activeProvider &&
             'Your report, log excerpts and relevant code may be shared with ' + user.llm_model + '.'}
+          {activeProvider === 'gemini' && ' ' + geminiNotice}
         </small>
         <ErrorBox error={error} />
         <button className="ws-btn primary" disabled={busy}>

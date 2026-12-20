@@ -48,6 +48,32 @@ it('keeps legacy accounts in evidence mode and explains sharing before opt-in', 
   expect(screen.queryByText(/receive your questions/)).toBeNull()
 })
 
+it('requires fresh consent for Gemini after a previous model opt-in', async () => {
+  const person = mount({ provider: 'model', llm_provider: 'gemini', llm_model: 'gemini-test' })
+  const choice = screen.getByLabelText('Answer preference')
+  expect(choice.value).toBe('evidence')
+  screen.getByRole('option', { name: 'Gemini answers · gemini-test', selected: false })
+  await person.selectOptions(choice, 'gemini')
+  screen.getByText(/Google Gemini to receive your questions, error reports, log excerpts and relevant code/)
+  screen.getByText(/free tier, Google may use submitted questions and code to improve its products/)
+  screen.getByText(/Do not send sensitive or confidential/)
+  await person.selectOptions(choice, 'evidence')
+  screen.getByText(/without sharing questions/)
+  expect(screen.queryByText(/Google may use/)).toBeNull()
+})
+
+it('does not apply a Gemini preference to another provider', () => {
+  mount({ provider: 'gemini', llm_provider: 'openai', llm_model: 'other-model' })
+  screen.getByRole('option', { name: 'Evidence only', selected: true })
+  screen.getByRole('option', { name: /other-model/, selected: false })
+})
+
+it('avoids treating an ambiguous Gemini model as a legacy model', () => {
+  mount({ provider: 'model', llm_model: 'google/gemini-test' })
+  expect(screen.getByLabelText('Answer preference').disabled).toBe(true)
+  screen.getByRole('option', { name: 'Evidence only', selected: true })
+})
+
 it('shows the linked GitHub account and avoids guessing recovery status on older profiles', () => {
   mount({ github_login: 'sam' })
   screen.getByText('Linked as @sam')

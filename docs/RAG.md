@@ -20,7 +20,13 @@ RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 LLM_PROVIDER=evidence
 ```
 
-To offer generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions and JSON object responses. The client uses `max_tokens` for Vercel AI Gateway and `max_completion_tokens` for other compatible endpoints. Each account must select the model in Settings. New accounts and legacy server-default accounts stay in evidence mode until they opt in. Switching back to evidence mode stops future model calls.
+Keep all provider credentials in the API server's secret store. Each account starts in **Evidence only**. A user can change the answer preference in Settings, then select **Save changes**. Consent to Gemini and consent to an OpenAI-compatible model are separate. Switching back to **Evidence only** stops future model calls across repositories.
+
+For direct Gemini, create an API key for a [Google AI Studio](https://aistudio.google.com/apikey) Free Tier project with billing disabled. Store it as `GEMINI_API_KEY` and set `LLM_PROVIDER=gemini`. The server uses Google's native generateContent endpoint and structured JSON responses. It ignores the OpenAI-compatible key, model and base URL. A failed request falls back to the index without forwarding evidence to a second provider. If Google requests [project verification](https://aistudio.google.com/docs/verification), complete the mobile verification in AI Studio. Check [free-tier availability](https://aistudio.google.com/docs/pricing#gemini-35-flash-lite) before changing the model.
+
+Google may use free-tier inputs and outputs to improve its products, and human reviewers may read them. Keep **Evidence only** for sensitive, confidential or personal information. See the [unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services).
+
+For OpenAI-compatible generation, set `LLM_PROVIDER=openai` and supply `LLM_API_KEY`. The provider must accept OpenAI-style chat completions and JSON object responses. The client uses `max_tokens` for Vercel AI Gateway and `max_completion_tokens` for other compatible endpoints.
 
 For Vercel AI Gateway set `LLM_BASE_URL=https://ai-gateway.vercel.sh/v1`, use a provider-qualified `LLM_MODEL` such as `openai/gpt-4.1-mini`, and put the **gateway key** in the backend's `LLM_API_KEY`. Check the team's [model eligibility and credit balance](https://vercel.com/docs/ai-gateway/pricing) first. A provider-specific key and a Gateway key are separate credentials. Changing the chat settings does not require reindexing.
 
@@ -30,7 +36,8 @@ For Vercel AI Gateway set `LLM_BASE_URL=https://ai-gateway.vercel.sh/v1`, use a 
 | `EMBEDDING_MODEL` | Defaults to `sentence-transformers/all-MiniLM-L6-v2`. Choose a trusted public model or a reviewed local directory. |
 | `EMBEDDING_DIM` | Defaults to 384. The model and PostgreSQL vector column must have identical dimensions. |
 | `RERANKER_MODEL` | Empty by default. Set a single-score CrossEncoder model to enable neural reranking on the API. |
-| `LLM_PROVIDER` | `evidence` by default. `openai` also requires an API key for remote generation. |
+| `LLM_PROVIDER` | Defaults to `evidence`. Remote options are `gemini` and `openai`. |
+| `GEMINI_MODEL` | The direct Gemini model defaults to `gemini-3.5-flash-lite`. |
 | `LLM_BASE_URL` | Defaults to `https://api.openai.com/v1`. The client appends `/chat/completions`. Use only a trusted endpoint. |
 | `LLM_MODEL` | Defaults to `gpt-4.1-mini`. |
 
@@ -88,7 +95,7 @@ For “What does login call?”, CodeMind checks for complete symbol spans insid
 ## Privacy and limitations
 
 - Source files, chunks, vectors, chat turns, excerpt snippets and investigation records persist in the backend database. ZIP imports retain their archive for reindexing. Restrict database access, backups and logs accordingly.
-- Embeddings and cross-encoder inference run locally. The first model load can contact the model registry. With OpenAI generation enabled, the configured provider can receive questions, a preceding question, excerpts, paths, symbols, revision information and portions of user-submitted logs. Review the provider's data-handling terms before enabling it for private repositories.
+- Embeddings and cross-encoder inference run locally. The first model load can contact the model registry. With remote generation enabled, the configured provider can receive questions, a preceding question, excerpts, paths, symbols, revision information and portions of user-submitted logs. Review the provider's data-handling terms before enabling it for private repositories.
 - File exclusions and pattern-based redaction reduce accidental disclosure. They cannot identify every secret. Remove credentials and personal data from source, archives, prompts and logs before submission. Use evidence mode when source must stay within your deployment.
 - The system prompt marks repository content and logs as untrusted. Generated answers cannot invoke execution tools. Citation checks constrain source IDs and reject common fabricated references. They cannot prove each claim follows from its excerpt. Treat generated fixes and inferred relationships as hypotheses and inspect the underlying lines.
 - Static analysis can miss dynamic imports, framework conventions and runtime dispatch. A bounded answer may omit relevant code. Use the architecture and file views for broader inspection. Hash collisions, model truncation and heuristic query expansion can affect ranking.

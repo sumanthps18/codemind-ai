@@ -37,7 +37,11 @@ Choose **Connect repository**. Preview a public HTTPS GitHub URL and select a br
 .venv/Scripts/python.exe -m uvicorn app.main:app --port 8000 --no-access-log
 ```
 
-The example selects Sentence Transformers with 384-dimensional vectors. The first request downloads model weights. Set RERANKER_MODEL to cross-encoder/ms-marco-MiniLM-L-6-v2 for neural reranking. Reindex after changing models. A dimension change also needs a migration. Configure LLM_PROVIDER=openai, LLM_MODEL and LLM_API_KEY for generated answers. A compatible chat-completions server can be selected with LLM_BASE_URL. Missing or unverifiable responses fall back to labeled evidence. [Retrieval details and evaluation instructions](docs/RAG.md) describe the ranking, citations and limitations.
+The example selects Sentence Transformers with 384-dimensional vectors. The first request downloads model weights. Set RERANKER_MODEL to cross-encoder/ms-marco-MiniLM-L-6-v2 for neural reranking. Reindex after changing the embedding model. A dimension change also needs a migration.
+
+For direct Gemini answers, set `LLM_PROVIDER=gemini` and store `GEMINI_API_KEY` on the backend. Use a Google AI Studio Free Tier project with billing disabled. Choose **Gemini answers** in Settings and save. Keep **Evidence only** for confidential code, personal information and sensitive logs. [Google's unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services) allow product improvement and human review. Switching the generation provider keeps existing indexes intact.
+
+For OpenAI-compatible chat completions, configure `LLM_PROVIDER=openai`, `LLM_MODEL`, `LLM_API_KEY` and optionally `LLM_BASE_URL`. Missing or unverifiable responses fall back to labeled evidence. [Retrieval details and evaluation instructions](docs/RAG.md) describe the ranking, citations and limitations.
 
 ## Authentication and privacy
 

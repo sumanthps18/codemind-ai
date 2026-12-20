@@ -16,6 +16,10 @@ class InvalidCitation(ValueError):
     pass
 
 
+class BlockedCompletion(ValueError):
+    pass
+
+
 class ProviderConfigurationError(ValueError):
     pass
 
@@ -39,10 +43,10 @@ def check_configuration() -> None:
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ProviderConfigurationError
     if host == "ai-gateway.vercel.sh" and (
-        not is_gateway() or key.startswith(("AIza", "sk-")) or "/" not in model
+        not is_gateway() or key.startswith(("AIza", "AQ.", "sk-")) or "/" not in model
     ):
         raise ProviderConfigurationError
-    if host == "api.openai.com" and key.startswith(("vck_", "AIza")):
+    if host == "api.openai.com" and key.startswith(("vck_", "AIza", "AQ.")):
         raise ProviderConfigurationError
 
 
@@ -102,11 +106,53 @@ def _verification_required(response: httpx.Response) -> bool:
     )
 
 
+def _gemini_failure(response: httpx.Response) -> Failure | None:
+    # Match documented reasons, never include raw provider text in the result.
+    status = response.status_code
+    if status == 429:
+        return Failure(
+            "rate_limit",
+            "Gemini reached a usage limit. Try again later or use Evidence only.",
+            status,
+        )
+    if status not in (400, 401, 403):
+        return None
+    if len(response.content) <= 16384:
+        try:
+            err = response.json()
+        except ValueError:
+            err = None
+        if isinstance(err, dict) and isinstance(err.get("error"), dict):
+            reasons = err["error"].get("details")
+            if isinstance(reasons, list):
+                codes = [item.get("reason") for item in reasons if isinstance(item, dict)]
+                if "FREE_TIER_VERIFICATION_REQUIRED" in codes:
+                    return Failure(
+                        "verification", "Verify this free-tier project in Google AI Studio.", status
+                    )
+                if "API_KEY_INVALID" in codes or "API_KEY_EXPIRED" in codes:
+                    return Failure(
+                        "authentication",
+                        "Google rejected the Gemini API key. Check the server credential.",
+                        status,
+                    )
+    if status == 403:
+        return Failure(
+            "access",
+            "Check the Gemini project's free-tier eligibility, verification and key permissions in Google AI Studio.",
+            status,
+        )
+    return None
+
+
 def failure(exc: Exception) -> Failure:
     # Never interpolate the exception, any response text, credentials or the request URL.
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
-        if _verification_required(exc.response):
+        if settings.llm_provider == "gemini":
+            if issue := _gemini_failure(exc.response):
+                return issue
+        elif _verification_required(exc.response):
             return Failure(
                 "verification",
                 "Vercel requires the team owner to verify a payment method before using free AI Gateway credits.",
@@ -119,6 +165,8 @@ def failure(exc: Exception) -> Failure:
         )
         category, message = _HTTP.get(status, default)
         return Failure(category, message, status)
+    if isinstance(exc, BlockedCompletion):
+        return Failure("blocked", "The provider declined to return this completion.")
     if isinstance(exc, ProviderConfigurationError):
         return Failure(
             "configuration", "Check that the server key, model ID and endpoint belong together."

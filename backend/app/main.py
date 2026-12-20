@@ -17,6 +17,7 @@ from app.api import architecture, assistant, auth, github, repositories
 from app.config import settings
 from app.db import engine, sqlite
 from app.models import Base
+from app.rag.provider import is_gateway
 from app.workers import indexing
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -27,6 +28,11 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 async def lifespan(app):
     if sqlite:
         Base.metadata.create_all(engine)
+    if settings.production and settings.llm_provider == "openai" and settings.llm_api_key:
+        # Safe routing diagnostic. Never write a configured URL, model name or key.
+        logging.getLogger("uvicorn.error").info(
+            "Generation configured, Vercel Gateway routing=%s", is_gateway()
+        )
     stop = threading.Event()
     if settings.embedded_worker:
         worker = threading.Thread(

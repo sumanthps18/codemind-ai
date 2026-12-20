@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import heapq
+import re
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import exists, func, literal_column, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import Chunk, Dependency, Embedding, Endpoint, File, Repository, Symbol
 from app.rag.embeddings import embed, model_id
-from app.rag.reranker import Hit, rank, score
+from app.rag.reranker import ROUTE_TERMS, Hit, rank, route_topic, score
 from app.rag.terms import Query, rewrite, tokens
 
 
@@ -124,8 +125,69 @@ def _candidates(db: Session, scope, query: Query, vector: list[float], pinned: b
     return [score(chunk, query, 1 - dist, pinned) for chunk, dist in rows.values()]
 
 
+def _targets(query: Query) -> tuple[list[str], list[str]]:
+    """Preserve code spelling that keyword splitting discards (e.g. get_user)."""
+    paths, names = {}, {}
+    if query.overview:
+        return [], []
+    topic = route_topic(query)
+    for raw in re.findall(r"\x60[^\x60\n]+\x60|\S+", query.text):
+        word = raw.strip("\x60'\"(),.?!;:").partition(":")[0].replace("\\", "/").removeprefix("/")
+        # A parenthesized folder is valid in a Next.js route.
+        if "/" not in word:
+            word = word.partition("(")[0]
+        if "." in word or "/" in word:
+            paths[word] = None
+        if topic and word.casefold() in ROUTE_TERMS:
+            continue
+        if re.fullmatch(r"[\w$]+(?:\.[\w$]+)?", word) and (
+            raw.startswith(chr(96))
+            or "(" in raw
+            or word.casefold() in query.terms
+            or "_" in word
+            or "." in word
+        ):
+            names[word] = None
+    return list(paths)[:8], list(names)[:18]
+
+
+def _include_targets(db: Session, scope, query: Query, hits: list[Hit], paths, names):
+    # A top-k vector or GIN search can miss an uncommon exact declaration.
+    # Keep the existing ownership and metadata conditions on both lookups.
+    indexed = {hit.chunk.id: hit for hit in hits}
+
+    def include(chunk, priority):
+        candidate = indexed.get(chunk.id) or score(chunk, query, 0, True)
+        candidate.grounded = True
+        candidate.exact = max(priority, candidate.exact)
+        indexed[chunk.id] = candidate
+
+    if paths:
+        for hit in hits:
+            if hit.chunk.path in paths:
+                include(hit.chunk, 2)
+        files = scope.where(File.path.in_(paths)).order_by(Chunk.start_line, Chunk.path).limit(24)
+        for chunk in db.scalars(files):
+            include(chunk, 2)
+    if names:
+        # Alias the symbol to keep any function/class filter's EXISTS independent.
+        declaration = aliased(Symbol)
+        match = declaration.name.in_(names)
+        if qualified := [name for name in names if "." in name]:
+            match |= (declaration.parent + "." + declaration.name).in_(qualified)
+        definitions = (
+            scope.join(declaration, declaration.file_id == File.id)
+            .where(match, declaration.start_line.between(Chunk.start_line, Chunk.end_line))
+            .order_by(File.path.in_(paths).desc(), Chunk.start_line, Chunk.id)
+            .limit(24)
+        )
+        for chunk in db.scalars(definitions):
+            include(chunk, 3 if chunk.path in paths else 1)
+    return list(indexed.values())
+
+
 def _include_routes(db: Session, scope, query: Query, hits: list[Hit]) -> list[Hit]:
-    if not {"api", "route", "routes", "endpoint", "endpoints"}.intersection(query.terms):
+    if not ROUTE_TERMS.intersection(query.terms) or route_topic(query):
         return hits
     # A route like @app.get("/") can lack every lexical query term.
     routes = (
@@ -232,7 +294,8 @@ def retrieve(
         raise StaleIndex("Embedding model changed. Reindex this repository.")
     filters = filters or Filters()
     query = rewrite(text, previous)
-    if not query.terms and not filters.pinned and not query.overview:
+    paths, names = _targets(query)
+    if not (query.terms or filters.pinned or query.overview or paths or names):
         return []
     try:
         vector = embed([query.text + "\n" + " ".join(query.expanded)])[0]
@@ -240,6 +303,7 @@ def retrieve(
         raise EmbeddingUnavailable("The configured embedding model is unavailable.") from exc
     scope = _scope(repo.id, user_id, filters)
     candidates = _candidates(db, scope, query, vector, filters.pinned)
+    candidates = _include_targets(db, scope, query, candidates, paths, names)
     ranked = rank(_include_routes(db, scope, query, candidates), query)
     if not ranked:
         return []

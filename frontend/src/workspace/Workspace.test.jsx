@@ -158,6 +158,40 @@ describe('Workspace', { timeout: 20000 }, () => {
     await screen.findByText('File insights')
     expect(document.querySelectorAll('.ws-code-line.marked').length).toBe(2)
   }, 15000)
+  it('shows collapsed source filters and clears their scope before the next prompt', async () => {
+    responses['/conversations?repository_id=4&limit=20&offset=0'] = []
+    responses['/conversations/9'] = { repository_id: 4, messages: [] }
+    let finish
+    responses['/chat'] = new Promise((resolve) => {
+      finish = resolve
+    })
+    const person = mount('/app/chat?repo=4&conversation=9')
+    const input = await screen.findByLabelText('Ask about your code')
+    const toggle = screen.getByRole('button', { name: 'Filter sources' })
+    await person.click(toggle)
+    await person.type(screen.getByLabelText('File path'), ' main.py ')
+    await person.type(screen.getByLabelText('Language'), 'Python')
+    await person.type(screen.getByLabelText('Function'), '  ')
+    await person.click(toggle)
+    expect(screen.queryByLabelText('File path')).toBeNull()
+    screen.getByText('2 filters')
+    screen.getByText('File path main.py · Language Python')
+    const clear = screen.getByRole('button', { name: 'Clear source filters' })
+    await person.type(input, 'What does main do?{Enter}')
+    expect(clear.disabled).toBe(true)
+    finish({ conversation_id: 9 })
+    await waitFor(() => expect(clear.disabled).toBe(false))
+    await person.click(clear)
+    expect(document.activeElement).toBe(input)
+    expect(screen.queryByText('2 filters')).toBeNull()
+    await person.keyboard('Where are users stored?{Enter}')
+    const requests = api.mock.calls.filter(([path]) => path === '/chat').map(([, options]) => options.body)
+    const thread = { repository_id: 4, conversation_id: 9 }
+    expect(requests).toEqual([
+      { ...thread, question: 'What does main do?', filters: { path: 'main.py', language: 'Python' } },
+      { ...thread, question: 'Where are users stored?', filters: {} },
+    ])
+  })
   it('requires details for a bug report', async () => {
     const person = mount('/app/bugs', { ...user, provider: 'default', llm_model: 'example-model' })
     await person.click(await screen.findByRole('button', { name: 'Investigate issue' }))

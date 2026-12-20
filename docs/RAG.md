@@ -20,7 +20,9 @@ RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 LLM_PROVIDER=evidence
 ```
 
-To offer generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions, JSON object responses, and `max_completion_tokens`. Each account must select the model in Settings. New accounts and legacy server-default accounts stay in evidence mode until they opt in. Switching back to evidence mode stops future model calls.
+To offer generated answers, set `LLM_PROVIDER=openai` on the API and supply `LLM_API_KEY` through your server's secret store. Keep all provider secrets out of frontend environment variables. The provider must accept OpenAI-style chat completions and JSON object responses. The client uses `max_tokens` for Vercel AI Gateway and `max_completion_tokens` for other compatible endpoints. Each account must select the model in Settings. New accounts and legacy server-default accounts stay in evidence mode until they opt in. Switching back to evidence mode stops future model calls.
+
+For Vercel AI Gateway set `LLM_BASE_URL=https://ai-gateway.vercel.sh/v1`, use a provider-qualified `LLM_MODEL` such as `openai/gpt-4.1-mini`, and put the **gateway key** in the backend's `LLM_API_KEY`. Check the team's [model eligibility and credit balance](https://vercel.com/docs/ai-gateway/pricing) first. A provider-specific key and a Gateway key are separate credentials. Changing the chat settings does not require reindexing.
 
 | Setting | Behavior |
 | --- | --- |
@@ -72,6 +74,10 @@ Send this body to `POST /api/chat` in an authenticated session. All filter field
 | `insufficient` | Retrieval found no usable context or the provider explicitly abstained. Try a narrower question or check exclusions and indexing status. |
 
 ### Answers from the index
+
+Full repository-relative paths and declared symbol names are looked up separately within the permitted search scope. A new topic starts a fresh search. A short follow-up such as “Where is it called?” can use the previous question. Questions about the stack, entry points and folders each use their own part of the index. Active filters stay visible below the conversation. Use **Clear** before asking about the whole project again.
+
+When a model request fails, the response identifies the failure category and includes the upstream HTTP status when available. HTTP 401 suggests checking the server credential and endpoint. For 402 or 429 check credit availability or usage limits. For 403 or 404 check access and the provider-qualified model name. Malformed replies and invalid references have separate messages. Logs omit provider error bodies, URLs and credentials. The original fallback remains in chat history. Send a new question to test a configuration change.
 
 For “What does login call?”, CodeMind checks for complete symbol spans inside the cited passages. It only names a resolved import when the import appears in a cited excerpt and its target is also in the results. A static call name cannot establish which implementation runs. For unfiltered architecture questions, a separate summary uses repository file counts, dependency hints, directory names and possible entry points from the same indexed revision.
 

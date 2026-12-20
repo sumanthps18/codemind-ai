@@ -40,6 +40,10 @@ function Chat({ id, refresh }) {
   const [pending, setPending] = useState('')
   const [showFilters, setShowFilters] = useState(false)
   const [selected, setSelected] = useState({})
+  const activeFilters = filters.filter(([name]) => selected[name]?.trim())
+  const filterSummary = activeFilters
+    .map(([name, label]) => `${label} ${selected[name].trim()}`)
+    .join(' · ')
   const [error, setError] = useState('')
   const viewport = useRef()
   const field = useRef()
@@ -58,7 +62,7 @@ function Chat({ id, refresh }) {
     event.preventDefault()
     const question = input.trim()
     if (!question || pending) return
-    const attrs = Object.fromEntries(Object.entries(selected).filter(([, v]) => v))
+    const attrs = Object.fromEntries(activeFilters.map(([name]) => [name, selected[name].trim()]))
     setPending(question)
     setInput('')
     setError('')
@@ -148,12 +152,34 @@ function Chat({ id, refresh }) {
               <input
                 key={name}
                 value={selected[name] || ''}
+                disabled={Boolean(pending)}
                 onChange={(e) => setSelected({ ...selected, [name]: e.target.value })}
                 maxLength={120}
                 aria-label={label}
                 placeholder={label}
               />
             ))}
+          </div>
+        )}
+        {activeFilters.length > 0 && (
+          <div className="ws-chat-scope">
+            <strong>{activeFilters.length === 1 ? '1 filter' : `${activeFilters.length} filters`}</strong>
+            <span className="ws-grow ws-truncate" id="chat-filter-summary" title={filterSummary}>
+              {filterSummary}
+            </span>
+            <button
+              type="button"
+              className="ws-link"
+              disabled={Boolean(pending)}
+              aria-label="Clear source filters"
+              onClick={() => {
+                setSelected({})
+                field.current?.focus()
+              }}
+            >
+              <X aria-hidden="true" />
+              Clear
+            </button>
           </div>
         )}
         <div className="ws-prompt">
@@ -163,7 +189,7 @@ function Chat({ id, refresh }) {
             type="button"
             aria-label="Filter sources"
             aria-expanded={showFilters}
-            data-active={Object.values(selected).some(Boolean)}
+            data-active={activeFilters.length > 0}
             onClick={() => setShowFilters(!showFilters)}
           >
             <SlidersHorizontal />
@@ -174,6 +200,7 @@ function Chat({ id, refresh }) {
             maxLength={4000}
             disabled={Boolean(pending)}
             aria-label="Ask about your code"
+            aria-describedby={filterSummary ? 'chat-filter-summary' : undefined}
             placeholder="Ask about your code…"
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

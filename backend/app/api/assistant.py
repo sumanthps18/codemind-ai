@@ -199,7 +199,7 @@ def _respond(
             previous=previous,
             provider=provider,
             bug=bug,
-            describe=describe_matches(db, repo, user_id, text, filters),
+            describe=describe_matches(db, repo, user_id, text, filters, previous=previous),
         )
     # A reindex or deletion during generation would make the sources stale.
     current = db.scalar(

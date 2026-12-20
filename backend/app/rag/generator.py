@@ -12,7 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
 from app.rag.insights import Describe
+from app.rag.provider import (
+    Failure,
+    InvalidCitation,
+    check_configuration,
+    completion_url,
+    failure,
+    is_gateway,
+)
 from app.rag.retriever import Evidence
+from app.rag.terms import is_follow_up
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +43,7 @@ _UNSAFE_REFERENCE = re.compile(
     re.IGNORECASE,
 )
 _SECRET = re.compile(
-    r"(?:\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,})"
+    r"(?:\b(?:sk-|gh[pousr]_|github_pat_|vck_|AIza)[A-Za-z0-9_-]{12,})"
     r"|(?:\b(?:authorization|cookie)\b['\"]?\s*[:=][^\r\n]+)"
     r"|(?:\b(?:Bearer|Basic)\s+\S+)"
     r"|(?:\b\w+://[^/\s:]+:[^/\s@]+@)"
@@ -61,10 +70,15 @@ class Completion(BaseModel):
     insufficient: bool
 
 
-def _insufficient() -> Answer:
+def _insufficient(*, model_declined: bool = False) -> Answer:
     return Answer(
-        "I couldn't find enough evidence in this index to answer reliably. "
-        "Try a specific file path, symbol, or the exact error message.",
+        (
+            "The model couldn't support an answer from the retrieved code. "
+            "Try naming the file or function you want to trace."
+            if model_declined
+            else "No indexed passages matched this question. Check the selected repository "
+            "and source filters, or try a file path, symbol or exact error."
+        ),
         "insufficient",
         [],
     )
@@ -73,14 +87,14 @@ def _insufficient() -> Answer:
 def _ground(raw: str, evidence: list[Evidence]) -> Answer:
     result = Completion.model_validate_json(raw)
     if result.insufficient:
-        return _insufficient()
+        return _insufficient(model_declined=True)
     ids = [int(match) for match in _MARKER.findall(result.answer)]
     if (
         not ids
         or max(ids) > len(evidence)
         or _UNSAFE_REFERENCE.search(_MARKER.sub("", result.answer))
     ):
-        raise ValueError("Unverifiable reference")
+        raise InvalidCitation
     # Renumber in order of first appearance and expose only actually cited source rows.
     labels = {source_id: n for n, source_id in enumerate(dict.fromkeys(ids), 1)}
     content = _MARKER.sub(lambda m: f"[{labels[int(m[1])]}]", result.answer)
@@ -93,21 +107,27 @@ def _generate(
     previous: str | None,
     bug: bool,
 ) -> Answer:
+    check_configuration()
     payload = {
         "question": redact(question),
-        "previous_question": redact(previous or "")[:800],
+        "previous_question": redact(previous)[:800] if previous and is_follow_up(question) else "",
         "excerpts": [
-            {**asdict(item), "code": redact(item.code), "id": f"S{i}"}
+            {
+                **{k: redact(v) if isinstance(v, str) else v for k, v in asdict(item).items()},
+                "id": f"S{i}",
+            }
             for i, item in enumerate(evidence, 1)
         ],
     }
+    # Gateway's Chat Completions adapter advertises max_tokens for these models.
+    token_limit = "max_tokens" if is_gateway() else "max_completion_tokens"
     response = httpx.post(
-        settings.llm_base_url.rstrip("/") + "/chat/completions",
-        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+        completion_url(),
+        headers={"Authorization": f"Bearer {settings.llm_api_key.strip()}"},
         json={
-            "model": settings.llm_model,
+            "model": settings.llm_model.strip(),
             "response_format": {"type": "json_object"},
-            "max_completion_tokens": 1800,
+            token_limit: 1800,
             "messages": [
                 {"role": "system", "content": _SYSTEM + ("\n" + _BUG if bug else "")},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -169,23 +189,22 @@ def _debugging_notes(report: str) -> str:
 
 
 def _extract(
-    evidence: list[Evidence], question: str, bug: bool, failed: bool, describe: Describe | None
+    evidence: list[Evidence],
+    question: str,
+    bug: bool,
+    issue: Failure | None,
+    describe: Describe | None,
 ) -> Answer:
-    note = (
-        "The provider could not return a verifiable answer. Showing retrieved code."
-        if failed
-        else "Evidence mode · These excerpts come directly from the index."
-    )
     sections = []
-    if failed:
-        sections.append(note)
+    if issue:
+        sections.append(issue.notice())
     if bug:
         sections.append(_debugging_notes(question))
     summary = describe(evidence[:3]) if describe else ""
     if summary:
         sections.append(redact(summary))
-    elif not failed and not bug:
-        sections.append(note)
+    elif not issue and not bug:
+        sections.append("Evidence mode · These excerpts come directly from the index.")
     sections.append("### Matching source")
     for i, item in enumerate(evidence[:3], 1):
         path = item.path.replace(chr(96), "'")
@@ -217,17 +236,23 @@ def answer(
     remote = (
         provider == "model" and settings.llm_provider == "openai" and bool(settings.llm_api_key)
     )
+    issue = None
     if remote:
         try:
             return _generate(evidence, question, previous, bug)
         except (
             httpx.HTTPError,
+            httpx.InvalidURL,
             KeyError,
             IndexError,
             ValueError,
             TypeError,
             ValidationError,
         ) as exc:
-            # Provider errors can echo the question, source, request URL or credentials.
-            log.warning("Generation unavailable (%s), using source evidence", type(exc).__name__)
-    return _extract(evidence, question, bug, failed=remote, describe=describe)
+            issue = failure(exc)
+            log.warning(
+                "Generation unavailable category=%s status=%s",
+                issue.category,
+                issue.status or "none",
+            )
+    return _extract(evidence, question, bug, issue=issue, describe=describe)

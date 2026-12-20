@@ -118,24 +118,74 @@ _FAMILIES = (
 _SYNONYMS = {
     word: family.split() for family in _FAMILIES for word in family.split() if word not in _STOP
 }
-_OVERVIEW = re.compile(
-    r"\b(?:architectur\w*|overview|structure|entry\s*points?|tech\s*stack|high.level)\b"
-    r"|\b(?:what|explain|describe|summari[sz]e)\b.*\b(?:project|repo(?:sitory)?|codebase)\b(?: do)?[.?! ]*$",
-    re.IGNORECASE,
+_PROJECT = set("app application project repository repo codebase system".split())
+_FACETS = {
+    "overview": set("architecture architectural overview purpose summary".split()),
+    "stack": set(
+        "tech technology technologies techstack stack framework frameworks programming "
+        "language languages libraries dependencies packages".split()
+    ),
+    "folders": set(
+        "folders folder directories directory structure layout tree organized organised "
+        "structured modules".split()
+    ),
+    "entry": set("entry entrypoint entrypoints startup starts start".split()),
+}
+_SCOPE_WORDS = _PROJECT.union(
+    *_FACETS.values(),
+    _STOP - {"class", "function", "functions", "method", "line"},
+    "please list summarise summarize overall general entire whole complete full detailed "
+    "brief main major important top high level point points components interact i "
+    "written built uses we s identify include references walk through depend depends "
+    "possible likely key overview underlying".split(),
 )
-_ENTRY = [
-    "main",
-    "app",
-    "index",
-    "readme",
-    "package",
-    "requirements",
-    "server",
-    "manage",
-    "setup",
-    "config",
-    "start",
-]
+_EXPAND = {
+    "overview": "main app index readme package requirements server manage setup config start",
+    "stack": "package dependencies requirements pyproject gemfile readme config",
+    "folders": "readme structure directory directories modules src",
+    "entry": "main start server app index manage setup bin bootstrap package",
+}
+_REFERENCES = set("that this those these it its they their them same".split())
+_FOLLOW_UP_WORDS = _STOP.union(
+    _REFERENCES,
+    "who else call calls calling called callers define defined located run runs reference references "
+    "referenced invoked imported tests tested cover covered depends dependencies change changes "
+    "fail fails failing happen happens together more again please explain details".split(),
+)
+
+
+def is_follow_up(text: str) -> bool:
+    """A pronoun in a new topic such as 'this project' does not imply continuity."""
+    words = _WORD.findall(text.casefold())
+    return (
+        len(words) <= 14
+        and not _PROJECT.intersection(words)
+        and bool(_REFERENCES.intersection(words))
+        and _FOLLOW_UP_WORDS.issuperset(words)
+    )
+
+
+def _focus(text: str) -> str | None:
+    # Only a question about the repository as a whole can bypass topical grounding.
+    # Preserve unknown words, paths and symbols as specific retrieval targets.
+    words = set(_WORD.findall(text.casefold()))
+    if not words or not words <= _SCOPE_WORDS or "/" in text or "_" in text:
+        return None
+    matched = [facet for facet, cues in _FACETS.items() if words & cues]
+    if matched:
+        return matched[0] if len(matched) == 1 else "overview"
+    if words & _PROJECT and words & {
+        "what",
+        "how",
+        "tell",
+        "walk",
+        "explain",
+        "describe",
+        "summarize",
+        "summarise",
+    }:
+        return "overview"
+    return None
 
 
 def tokens(text: str) -> list[str]:
@@ -156,19 +206,19 @@ class Query:
     terms: tuple[str, ...]
     expanded: tuple[str, ...]
     overview: bool
+    focus: str | None = None
 
 
 def rewrite(text: str, previous: str | None = None) -> Query:
     """Resolve short follow-ups conservatively and bound the vocabulary of noisy logs."""
-    if previous and re.search(
-        r"\b(?:that|this|those|these|it|they|same|there|them)\b", text, re.IGNORECASE
-    ):
+    follow_up = previous and is_follow_up(text)
+    focus = None if follow_up else _focus(text)
+    if follow_up:
         text = text + "\n" + previous[:500]
     counts = Counter(word for word in tokens(text) if word not in _STOP)
     terms = tuple(term for term, _ in counts.most_common(18))
-    overview = bool(_OVERVIEW.search(text)) and not any(word in _SYNONYMS for word in terms)
-    extras = dict.fromkeys(_ENTRY if overview else [])
+    extras = dict.fromkeys(_EXPAND.get(focus, "").split())
     for word in terms:
         extras.update(dict.fromkeys(_SYNONYMS.get(word, [])))
     expanded = tuple(term for term in extras if term not in terms and term not in _STOP)[:24]
-    return Query(text[:1500], terms, expanded, overview)
+    return Query(text[:1500], terms, expanded, focus is not None, focus)

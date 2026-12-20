@@ -1,0 +1,105 @@
+"""Translate provider failures into safe, actionable diagnostics."""
+
+import json
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import ValidationError
+
+from app.config import settings
+
+GATEWAY = "https://ai-gateway.vercel.sh/v1"
+
+
+class InvalidCitation(ValueError):
+    pass
+
+
+class ProviderConfigurationError(ValueError):
+    pass
+
+
+def completion_url() -> str:
+    base = settings.llm_base_url.strip().rstrip("/")
+    if base == "https://ai-gateway.vercel.sh":
+        base = GATEWAY
+    return base.removesuffix("/chat/completions") + "/chat/completions"
+
+
+def is_gateway() -> bool:
+    return completion_url() == GATEWAY + "/chat/completions"
+
+
+def check_configuration() -> None:
+    """Avoid forwarding recognizable credentials to the wrong service."""
+    key = settings.llm_api_key.strip()
+    model = settings.llm_model.strip()
+    host = urlsplit(completion_url()).hostname
+    if not key or not key.isascii() or any(c.isspace() for c in key):
+        raise ProviderConfigurationError
+    if host == "ai-gateway.vercel.sh" and (
+        not is_gateway() or key.startswith(("AIza", "sk-")) or "/" not in model
+    ):
+        raise ProviderConfigurationError
+    if host == "api.openai.com" and key.startswith(("vck_", "AIza")):
+        raise ProviderConfigurationError
+
+
+@dataclass(frozen=True)
+class Failure:
+    category: str
+    message: str
+    status: int | None = None
+
+    def notice(self) -> str:
+        code = f" (HTTP {self.status})" if self.status else ""
+        return f"**Model unavailable{code}.** {self.message} Showing indexed evidence."
+
+
+_HTTP = {
+    400: ("request", "The provider rejected the request. Check the model and supported options."),
+    401: (
+        "authentication",
+        "The provider rejected the API credentials. Check the server key and endpoint.",
+    ),
+    402: ("credits", "Check the gateway's free credit balance and usage limits."),
+    403: (
+        "access",
+        "The provider denied access. Check the key permissions and model availability.",
+    ),
+    404: ("endpoint", "Check the model identifier and chat endpoint on the server."),
+    408: ("timeout", "The provider timed out. Try again later."),
+    413: ("size", "The request was too large. Narrow the question or select a file."),
+    422: (
+        "request",
+        "The provider rejected the request format. Check the selected model's options.",
+    ),
+    429: ("rate_limit", "The provider reached a request or usage limit. Try again later."),
+}
+
+
+def failure(exc: Exception) -> Failure:
+    # Never interpolate the exception, any response text, credentials or the request URL.
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        default = (
+            ("upstream", "The provider encountered a server error. Try again later.")
+            if status >= 500
+            else ("http", "Check the server's model endpoint and provider settings.")
+        )
+        category, message = _HTTP.get(status, default)
+        return Failure(category, message, status)
+    if isinstance(exc, ProviderConfigurationError):
+        return Failure(
+            "configuration", "Check that the server key, model ID and endpoint belong together."
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return Failure("timeout", "The provider timed out. Try again later.")
+    if isinstance(exc, (httpx.HTTPError, httpx.InvalidURL)):
+        return Failure("connection", "CodeMind could not connect to the configured model service.")
+    if isinstance(exc, InvalidCitation):
+        return Failure("citation", "The generated answer had missing or unverifiable citations.")
+    if isinstance(exc, (ValidationError, json.JSONDecodeError, KeyError, TypeError, IndexError)):
+        return Failure("format", "The provider returned an incomplete or unexpected answer format.")
+    return Failure("response", "CodeMind could not verify the generated answer.")

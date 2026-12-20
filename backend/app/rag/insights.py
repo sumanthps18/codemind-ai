@@ -9,6 +9,7 @@ from app.models import Dependency, Endpoint, File, Repository, Symbol
 from app.rag.parser import parse
 from app.rag.retriever import Evidence, Filters
 from app.rag.terms import rewrite
+from app.repository.analyzer import CONFIG, DOCS
 
 Describe = Callable[[list[Evidence]], str]
 
@@ -23,23 +24,48 @@ def _names(values) -> str:
     return ", ".join(_code(name) for name in values[:4])
 
 
-def _overview(repo: Repository) -> str:
-    data = repo.overview
+def _overview(repo: Repository, focus: str) -> str:
+    """Summarize only the part of the current repository index the question asks for."""
+    data = repo.overview or {}
+    folders = data.get("modules", [])
+    entries = data.get("entry_points", [])
+    if focus == "folders":
+        if not folders:
+            return "All indexed files are at the repository root."
+        return f"Top-level directories include {_names(folders)}."
+    if focus == "entry":
+        if entries:
+            return (
+                f"Possible entry points include {_names(entries)}. "
+                "These candidates come from filenames or package manifests."
+            )
+        return "The index found no entry point from filenames or package manifests."
+
     languages = data.get("languages", {})
+    if focus == "stack":
+        facts = []
+        if repo.frameworks:
+            facts.append(f"Dependency analysis suggests {_names(repo.frameworks)}.")
+        code = [name for name in languages if name not in CONFIG | DOCS]
+        if code:
+            code.sort(key=lambda name: (-languages[name], name))
+            distribution = ", ".join(f"{name} ({languages[name]})" for name in code[:6])
+            facts.append(f"Source languages by indexed file count include {distribution}.")
+        if packages := data.get("dependencies"):
+            facts.append(f"Imports and manifests mention {_names(packages)}.")
+        return (
+            " ".join(facts) or "No source languages or dependencies were identified in the index."
+        )
+
     if not languages:
         return ""
     count = sum(languages.values())
-    top = sorted(languages, key=languages.get, reverse=True)[:4]
-    distribution = ", ".join(f"{name} ({languages[name]})" for name in top)
-    facts = [
-        f"The index covers {count} {'file' if count == 1 else 'files'} across {len(languages)} "
-        f"{'language' if len(languages) == 1 else 'languages'} including {distribution}."
-    ]
+    facts = [f"The index covers {count} {'file' if count == 1 else 'files'}."]
     if repo.frameworks:
         facts.append(f"Dependency analysis suggests {_names(repo.frameworks)}.")
-    if entries := data.get("entry_points"):
+    if entries:
         facts.append(f"Possible entry points include {_names(entries)}.")
-    if folders := data.get("modules"):
+    if folders:
         facts.append(f"Top-level directories include {_names(folders)}.")
     return " ".join(facts)
 
@@ -50,6 +76,7 @@ def describe_matches(
     user_id: int,
     question: str,
     filters: Filters | None = None,
+    previous: str | None = None,
 ) -> Describe:
     """Defer metadata lookups until the generator selects local evidence mode."""
 
@@ -79,9 +106,14 @@ def describe_matches(
             ).all()
 
         parts = []
-        if (not filters or not any(filters.model_dump().values())) and rewrite(question).overview:
-            if overview := _overview(repo):
+        query = rewrite(question, previous)
+        if query.focus and (not filters or not any(filters.model_dump().values())):
+            if overview := _overview(repo, query.focus):
                 parts.append(overview)
+                # For the focused views, the generator already supplies source excerpts
+                # below the answer. Unrelated call lists obscure the requested information.
+                if query.focus != "overview":
+                    return overview
         declarations = rows(Symbol, Symbol.start_line, Symbol.end_line)
         routes = rows(Endpoint, Endpoint.line, Endpoint.line)
         paths = {s.path for s in items}
@@ -118,7 +150,9 @@ def describe_matches(
                 and item.start_line <= symbol.start_line <= symbol.end_line <= item.end_line
                 and symbol.name in item.code
             ]
-            relevant.sort(key=lambda s: (s.name.casefold() not in question.casefold(), not s.calls))
+            relevant.sort(
+                key=lambda s: (s.name.casefold() not in query.text.casefold(), not s.calls)
+            )
             for symbol in relevant[:2]:
                 name = _code(f"{symbol.parent}.{symbol.name}" if symbol.parent else symbol.name)
                 calls = [call for call in symbol.calls if call in item.code]

@@ -14,6 +14,29 @@ from app.rag.terms import Query, tokens
 
 log = logging.getLogger(__name__)
 _lock = Lock()
+ROUTE_TERMS = {"api", "route", "routes", "endpoint", "endpoints"}
+_ROUTE_CONTEXT = ROUTE_TERMS | {
+    "http",
+    "rest",
+    "list",
+    "available",
+    "defined",
+    "declared",
+    "registered",
+    "implemented",
+    "exposed",
+    "handler",
+    "handlers",
+    "handles",
+    "request",
+    "requests",
+}
+
+
+def route_topic(query: Query) -> set[str]:
+    """A general route label is insufficient evidence for a named feature."""
+    terms = set(query.terms)
+    return terms - _ROUTE_CONTEXT if ROUTE_TERMS & terms else set()
 
 
 @dataclass
@@ -21,6 +44,7 @@ class Hit:
     chunk: Chunk
     score: float
     grounded: bool
+    exact: int = 0
 
 
 def score(chunk: Chunk, query: Query, cosine: float, pinned: bool) -> Hit:
@@ -66,6 +90,9 @@ def score(chunk: Chunk, query: Query, cosine: float, pinned: bool) -> Hit:
         or bool(related & (names | path))
         or (semantic and similarity >= 0.4 and bool(query.terms))
     )
+    topic = route_topic(query)
+    if topic and not (pinned or path_match):
+        grounded = bool(topic & fields) or (semantic and similarity >= 0.4)
     return Hit(chunk, points, grounded)
 
 
@@ -77,9 +104,9 @@ def _cross_encoder(name: str):
 
 
 def rank(hits: list[Hit], query: Query) -> list[Hit]:
-    ranked = sorted((hit for hit in hits if hit.grounded), key=lambda h: (-h.score, h.chunk.id))[
-        :30
-    ]
+    ranked = sorted(
+        (hit for hit in hits if hit.grounded), key=lambda h: (-h.exact, -h.score, h.chunk.id)
+    )[:30]
     if settings.reranker_model and ranked:
         try:
             with _lock:
@@ -107,5 +134,5 @@ def rank(hits: list[Hit], query: Query) -> list[Hit]:
         # Reciprocal rank fusion avoids mixing incompatible cross-encoder scales.
         for index, pos in enumerate(sorted(range(len(ranked)), key=lambda i: -values[i])):
             ranked[pos].score = 1 / (10 + pos) + 1.6 / (10 + index)
-        ranked.sort(key=lambda h: -h.score)
+        ranked.sort(key=lambda h: (-h.exact, -h.score))
     return ranked

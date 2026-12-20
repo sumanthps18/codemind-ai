@@ -113,6 +113,7 @@
 .ws-composer {
   padding: 12px clamp(16px, 3vw, 54px) 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   justify-items: center;
 }
@@ -121,6 +122,24 @@
 }
 .ws-composer .ws-actions input {
   flex: 1 1 130px;
+}
+.ws-chat-scope {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 10px;
+  padding-inline: 10px;
+  color: var(--text);
+  background: var(--tint);
+  font-size: 12px;
+}
+.ws-chat-scope strong {
+  color: var(--primary);
+  white-space: nowrap;
+}
+.ws-chat-scope .ws-link {
+  min-height: 36px;
 }
 .ws-composer > small {
   text-align: center;

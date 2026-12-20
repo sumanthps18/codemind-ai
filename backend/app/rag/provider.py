@@ -79,10 +79,39 @@ _HTTP = {
 }
 
 
+def _verification_required(response: httpx.Response) -> bool:
+    # A gateway 403 can indicate account verification, a blocked model, or an
+    # access policy. Only match the documented code or the explicit notice.
+    if response.status_code != 403 or not is_gateway() or len(response.content) > 16384:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error", payload)
+    for obj in (payload, error):
+        if isinstance(obj, dict) and any(
+            obj.get(key) == "customer_verification_required" for key in ("code", "type", "error")
+        ):
+            return True
+    message = error.get("message") if isinstance(error, dict) else error
+    return isinstance(message, str) and message.lower().startswith(
+        "to use free ai gateway credit, add a credit card"
+    )
+
+
 def failure(exc: Exception) -> Failure:
     # Never interpolate the exception, any response text, credentials or the request URL.
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
+        if _verification_required(exc.response):
+            return Failure(
+                "verification",
+                "Vercel requires the team owner to verify a payment method before using free AI Gateway credits.",
+                status,
+            )
         default = (
             ("upstream", "The provider encountered a server error. Try again later.")
             if status >= 500

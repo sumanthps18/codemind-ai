@@ -110,6 +110,38 @@ def test_mismatched_credentials_stay_on_server(configured, monkeypatch, caplog):
     assert settings.llm_api_key not in result.answer + caplog.text
 
 
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"error": {"type": "customer_verification_required"}},
+        {"error": {"code": "customer_verification_required"}},
+        {"error": "customer_verification_required"},
+        {"code": "customer_verification_required"},
+        {
+            "error": {
+                "message": "To use free AI Gateway credit, add a credit card in the Vercel dashboard"
+            }
+        },
+    ],
+)
+def test_verification_403_is_actionable_and_private(configured, monkeypatch, caplog, detail):
+    def reject(url, **kwargs):
+        return httpx.Response(
+            403,
+            request=httpx.Request("POST", url),
+            json={**detail, "private": settings.llm_api_key},
+        )
+
+    monkeypatch.setattr(httpx, "post", reject)
+    result = answer(configured, "login", provider="model")
+    assert "verify a payment method" in result.answer and result.mode == "evidence"
+    assert "category=verification status=403" in caplog.text
+    assert settings.llm_api_key not in result.answer + caplog.text
+    monkeypatch.setattr(settings, "llm_base_url", "https://example.org/v1")
+    other = answer(configured, "login", provider="model")
+    assert "verify a payment method" not in other.answer
+
+
 def test_missing_evidence_and_abstention_are_distinct(configured, monkeypatch):
     def abstain(url, **kwargs):
         return _reply(url, json.dumps({"answer": "", "insufficient": True}))
